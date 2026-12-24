@@ -1,0 +1,13 @@
+REGEDIT4
+
+[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]
+"MS Shell Dlg"="Noto Sans CJK JP"
+"MS Shell Dlg 2"="Noto Sans CJK JP"
+"MS UI Gothic"="Noto Sans CJK JP"
+"MS Gothic"="Noto Sans CJK JP"
+"MS PGothic"="Noto Sans CJK JP"
+"Tahoma"="Noto Sans CJK JP"
+"MS Sans Serif"="Noto Sans CJK JP"
+"Arial"="Noto Sans CJK JP"
+"Segoe UI"="Noto Sans CJK JP"
+"Microsoft Sans Serif"="Noto Sans CJK JP"

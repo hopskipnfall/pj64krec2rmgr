@@ -1,0 +1,22 @@
+LIBRARY kailleraclient
+EXPORTS
+    _kailleraGetVersion@4 = kailleraGetVersion@4
+    kailleraGetVersion = kailleraGetVersion@4
+    _kailleraInit@0 = kailleraInit@0
+    kailleraInit = kailleraInit@0
+    _kailleraShutdown@0 = kailleraShutdown@0
+    kailleraShutdown = kailleraShutdown@0
+    _kailleraSetInfos@4 = kailleraSetInfos@4
+    kailleraSetInfos = kailleraSetInfos@4
+    _kailleraSelectServerDialog@4 = kailleraSelectServerDialog@4
+    kailleraSelectServerDialog = kailleraSelectServerDialog@4
+    _kailleraModifyPlayValues@8 = kailleraModifyPlayValues@8
+    kailleraModifyPlayValues = kailleraModifyPlayValues@8
+    _kailleraChatSend@4 = kailleraChatSend@4
+    kailleraChatSend = kailleraChatSend@4
+    _kailleraEndGame@0 = kailleraEndGame@0
+    kailleraEndGame = kailleraEndGame@0
+    stubFrameIndex
+    stubFinished
+    stubTapePath
+    stubGetHeader

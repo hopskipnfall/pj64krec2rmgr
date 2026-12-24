@@ -1,0 +1,20 @@
+LIBRARY PJ64KVEWrap
+EXPORTS
+    CaptureScreen
+    ChangeWindow
+    CloseDLL
+    DllAbout
+    DllConfig
+    DllTest
+    DrawScreen
+    GetDllInfo
+    InitiateGFX
+    MoveScreen
+    ProcessDList
+    ProcessRDPList
+    RomClosed
+    RomOpen
+    ShowCFB
+    UpdateScreen
+    ViStatusChanged
+    ViWidthChanged

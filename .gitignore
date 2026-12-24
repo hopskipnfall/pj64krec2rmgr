@@ -1,0 +1,65 @@
+# Never publish: ROMs, recordings, replays and saves
+*.z64
+*.n64
+*.v64
+*.rom
+*.ndd
+*.krec
+*.rmgr
+*.sra
+*.eep
+*.fla
+*.mpk
+*.sav
+*.srm
+*.sram
+*.pj
+*.st[0-9]
+
+# Binaries and build output
+build/
+*.dll
+*.exe
+*.so
+*.o
+*.obj
+*.a
+*.lib
+__pycache__/
+*.pyc
+
+# Archives (the emulator download)
+*.zip
+*.7z
+*.rar
+*.gz
+*.xz
+*.zst
+
+# Tapes, logs, state and what a conversion writes
+*.tape
+*.expected
+*.ring
+*.log
+*.state
+*.jsonl
+*.pkl
+*.sqlite
+*.lock
+*.pid
+*.tmp
+manifest.csv
+NAMES.tsv
+sessions.json
+part*.json
+krec.json
+sidecar.json
+manifest.json
+out/
+/slots/
+
+# Local settings and private lists
+*.ini
+!pj64krec2rmgr.example.ini
+private_words.txt
+.env
