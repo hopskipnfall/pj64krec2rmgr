@@ -197,8 +197,13 @@ class SlotLauncher:
 
     def command(self, sd, tape_path, run_name, cf, max_seconds):
         job = [self.run_one_path(), sd, tape_path, run_name, str(cf), str(int(max_seconds))]
+        env = []
         if self.template:
-            job = ["env", "TEMPLATE=" + self.template] + job
+            env.append("TEMPLATE=" + self.template)
+        if self.lease_command:
+            env.append("PJ64KVE_EXPECT_LEASE=1")     # run_one.sh warns when the lease tool gives it no lease id
+        if env:
+            job = ["env"] + env + job
         if self.lease_command:
             values = {"{host}": self.host, "{class}": self.klass, "{agent}": self.agent,
                       "{who}": "pj64kve-" + run_name}

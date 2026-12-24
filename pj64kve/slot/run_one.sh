@@ -58,6 +58,9 @@ run python3 "$HERE/slot_info.py" "$SLOT" > "$OUT/slot_info.json" 2>"$OUT/slot_in
 if [ -n "$LEASE_BIN" ] && [ -n "$LEASE_ID" ]; then
     run "$LEASE_BIN" should-yield "$LEASE_ID" >"$OUT/yield_out" 2>&1
     echo $? > "$OUT/yield_rc"
+elif [ -n "$PJ64KVE_EXPECT_LEASE" ]; then
+    echo "WARNING: a lease command is configured but LEASE_BIN/LEASE_ID are not set in the job:" \
+         "requests to yield the machine are IGNORED. Set them in the lease command (see README.md)."
 fi
 [ "$(cat "$SLOT/run_one.pid" 2>/dev/null)" = "$$" ] && rm -f "$SLOT/run_one.pid"
 echo "run_one rc=$RC"

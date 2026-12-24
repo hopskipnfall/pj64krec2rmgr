@@ -312,8 +312,9 @@ class SlotLauncherCommandTests(unittest.TestCase):
         l = rk.SlotLauncher(root="/w", host="box", agent="me", klass="low", template="",
                             lease_command="/bin/lease run --host {host} --class {class} --who {who} --agent {agent} --")
         cmd = l.command("/w/slots/slot1", "T", "r1", 2, 100)
-        self.assertEqual(cmd[:12], ["/bin/lease", "run", "--host", "box", "--class", "low", "--who",
-                                    "pj64kve-r1", "--agent", "me", "--", "/w/src/pj64kve/slot/run_one.sh"])
+        self.assertEqual(cmd[:14], ["/bin/lease", "run", "--host", "box", "--class", "low", "--who", "pj64kve-r1",
+                                    "--agent", "me", "--", "env", "PJ64KVE_EXPECT_LEASE=1",
+                                    "/w/src/pj64kve/slot/run_one.sh"])
 
     def test_a_root_with_spaces_or_relative_is_refused(self):
         for root in ("/a b", "relative", "", "/a;rm"):
