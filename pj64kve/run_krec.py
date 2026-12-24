@@ -612,6 +612,7 @@ def _phase_finish(a):
 
 PHASES = {"prepare": _phase_prepare, "finish": _phase_finish}
 TAPE_BUILDS = threading.BoundedSemaphore(2)      # a parsed tape is a Python object per record: at most two at once
+PHASE_TIMEOUT_S = 30 * 60                        # generous: the largest session takes under a minute
 
 
 class PhaseError(Exception):
@@ -634,9 +635,25 @@ def _phase(name, args, isolate):
             return PHASES[name](args)
         in_path, out_path = [os.path.join(args["work"], "%s.%s.json" % (name, k)) for k in ("in", "out")]
         _write_json(in_path, args)
-        r = subprocess.run([sys.executable, os.path.abspath(__file__), "--phase", name, in_path, out_path])
-        if r.returncode or not os.path.exists(out_path):
-            raise PhaseDied("the %s subprocess ended with status %s" % (name, r.returncode))
+        if os.path.exists(out_path):
+            os.remove(out_path)                  # a retry must not read the last try's answer
+        # its own process group: a Ctrl-C at the batch does not cut a step short, and a timeout ends it whole
+        proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--phase", name, in_path, out_path],
+                                start_new_session=True)
+        try:
+            proc.wait(timeout=PHASE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise PhaseDied("the %s subprocess did not finish within %d s and was killed (pid %d)" % (
+                name, PHASE_TIMEOUT_S, proc.pid))
+        finally:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+        if proc.returncode or not os.path.exists(out_path):
+            raise PhaseDied("the %s subprocess ended with status %s" % (name, proc.returncode))
         with open(out_path, encoding="utf-8") as f:
             out = json.load(f)
     if out.get("enospc"):
@@ -660,7 +677,7 @@ def _phase_main(name, in_path, out_path):
 
 def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec_name, source_info,
               cf_table, attempt, klass, cf_force=None, cf_source_note=None, keep_krec=True,
-              keep_tape=False, cf_first="hint", cut=False, isolate=False):
+              keep_tape=False, cf_first="hint", cut=False, isolate=False, should_stop=None):
     """One playback of one krec into out_dir/<session>/ (see run_krec). krec_path is a local file;
     krec_name its original file name; source_info what goes into krec.json/sidecar.json about it."""
     t_start = time.time()
@@ -693,6 +710,14 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
         manifest.update(stem=stem, frames=frames, cf=cf, cf_source=pre["cf_source"],
                         timeout_s=round(timeout_s), tape_sha256=tape_sha)
 
+        # the wait for a tape permit can be long: do not start a playback the batch no longer wants
+        if should_stop and should_stop():
+            log("stop requested before the playback started")
+            manifest.update(status="infra_error", error="infrastructure: stop requested before the playback started",
+                            match_count=0, categories={}, elapsed_sec=round(time.time() - t_start, 2))
+            _write_json(os.path.join(sess_dir, "manifest.json"), manifest)
+            return manifest
+
         launcher = launcher or SlotLauncher(klass=klass)
         run_name = "%s-a%d" % (session_id, attempt)
         t_play = time.time()
@@ -722,7 +747,14 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
         args.update(pre, manifest=manifest, run=run, fetched=res.get("fetched"), slot=slot, sess_dir=sess_dir,
                     krec_name=krec_name, source_info=source_info, keep_krec=bool(keep_krec), t_start=t_start,
                     timeout_s=timeout_s)
-        manifest = _phase("finish", args, isolate)
+        try:
+            manifest = _phase("finish", dict(args, manifest=dict(manifest)), isolate)
+        except Exception as e:  # noqa: BLE001
+            if is_enospc(e):
+                raise
+            # the playback is done and its output is here: one more try before it is thrown away
+            log("finish step failed (%s); trying once more" % (getattr(e, "text", None) or e))
+            manifest = _phase("finish", dict(args, manifest=dict(manifest)), isolate)
         if res.get("fetched"):
             shutil.rmtree(res["fetched"], ignore_errors=True)
         return manifest
@@ -735,6 +767,8 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
                         error=("infrastructure: disk full: " if full else "infrastructure: " if died else "") + text,
                         elapsed_sec=round(time.time() - t_start, 2), match_count=0, categories={})
         try:
+            if died:
+                log("INFRASTRUCTURE: %s" % e)
             log("EXCEPTION " + (getattr(e, "trace", "") or traceback.format_exc()))
             _write_json(os.path.join(sess_dir, "manifest.json"), manifest)
         except OSError:
@@ -954,7 +988,7 @@ def run_krec(session_id, slot, out_dir, timeout_s=None, *, launcher=None, src_di
     at the second pass. cf_force plays the session at that counter factor only (the batch's third
     attempt after two errors) and, when the session folder holds the errored pass at the other
     counter factor, plays beside it and replaces it only with strictly more good matches. cf_first: "hint" (the nick/chat hint, else 2) or "two" (2 unless the
-    mupen archive says otherwise). should_stop(): checked between the passes."""
+    mupen archive says otherwise). should_stop(): checked before each playback and between the passes."""
     t0 = time.time()
     sess_dir = os.path.join(out_dir, session_id)
     os.makedirs(sess_dir, exist_ok=True)
@@ -985,7 +1019,8 @@ def run_krec(session_id, slot, out_dir, timeout_s=None, *, launcher=None, src_di
         raw_sha = sha256_file(krec_path)
         common = dict(launcher=launcher, krec_path=krec_path, krec_name=krec_name, source_info=source_info,
                       cf_table=cf_table, attempt=attempt, klass=klass, keep_krec=keep_krec, keep_tape=keep_tape,
-                      cf_first=cf_first, cut=bool((source or {}).get("cut")), isolate=isolate)
+                      cf_first=cf_first, cut=bool((source or {}).get("cut")), isolate=isolate,
+                      should_stop=should_stop)
         settled = bool((cf_table or {}).get(session_id))
         pending = None
         try:

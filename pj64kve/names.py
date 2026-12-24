@@ -6,7 +6,8 @@ Order of evidence ("the user" is whoever the local config file's nicknames name)
      (when no drop record names it and no drop shows the user's nick on another port);
   2. "chat-2p": in a 2-player session, a chat nick that is neither the user's nor "Server"
      belongs to the port that is not the user's, when that port has no name yet and exactly one
-     such nick (by base nick) chatted; only when a drop or chat shows the user's nick;
+     such nick (by base nick) chatted (a client's "Desynch Detected!" notice is not a nick); only when a drop
+     or chat shows the user's nick;
   3. "server-lag": a Server line "Recommendation: <nick> should try playing on Nf" (or the
      Japanese form) right after a lag-by-players line "P1: x, P2: y" names the port with the
      unique largest lag, when every such pairing for that nick agrees and the port is free.
@@ -37,6 +38,11 @@ def _dec(b):
 
 def _is_server(nick):
     return nick == "Server"
+
+
+def _is_notice(nick):
+    """A netplay client's warning, sent as a chat line under its own heading: nobody's nick."""
+    return nick == "Desynch Detected!"
 
 
 def _group(nick):
@@ -92,6 +98,8 @@ def analyse(tape):
             chat_ord += 1
             if not _is_server(nick):
                 note("chat", nick, idx)
+                if _is_notice(nick):
+                    continue             # listed in nicks_seen, never a candidate name
                 g = _group(nick)
                 chat_nicks.setdefault(g, {})
                 chat_nicks[g][nick] = chat_nicks[g].get(nick, 0) + 1

@@ -368,7 +368,7 @@ through the emulator from this repository yet.**
 
 * The code was developed under `Tools/` in
   [hopskipnfall/RMG-K](https://github.com/hopskipnfall/RMG-K) and moved here, last at commit
-  `b6814901`, which is not published on GitHub.
+  `ca253cd3`, which is not published on GitHub.
 * That work branched from
   [Jay-Day/RMG-K commit 38d43e9cc801c46052a06b52946e9b156524e825](https://github.com/Jay-Day/RMG-K/commit/38d43e9cc801c46052a06b52946e9b156524e825)
   (2026-12-07).

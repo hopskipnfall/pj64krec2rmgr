@@ -455,7 +455,7 @@ class RunKrecSourceTests(unittest.TestCase):
         L = self.TwoMatchLauncher(["ok", "ok"])
         with mock.patch.object(verdict, "classify_match", self.fake_classify({2: ["far"], 1: ["good"]})):
             man = rk.run_krec(self.sid, 1, self.out, None, launcher=L, source=self.source, keep_krec=False,
-                              cf_retry=True, should_stop=lambda: True)
+                              cf_retry=True, should_stop=lambda: bool(L.calls))     # asked during the first pass
         self.assertEqual([c["cf"] for c in L.calls], [2])
         self.assertEqual(man["status"], "infra_error")
         self.assertIn("stop requested", man["error"])
@@ -679,10 +679,11 @@ class RunKrecSourceTests(unittest.TestCase):
             if path.endswith(rk.PENDING):
                 raise full
             return real(path, obj)
+        L = self.TwoMatchLauncher(["ok"])
         with mock.patch.object(rk, "_write_json", fail_pending), \
                 mock.patch.object(verdict, "classify_match", self.fake_classify({2: ["far"], 1: ["good"]})):
-            man = rk.run_krec(self.sid, 1, self.out, None, launcher=self.TwoMatchLauncher(["ok"]),
-                              source=self.source, keep_krec=False, cf_retry=True, should_stop=lambda: True)
+            man = rk.run_krec(self.sid, 1, self.out, None, launcher=L, source=self.source, keep_krec=False,
+                              cf_retry=True, should_stop=lambda: bool(L.calls))
         self.assertEqual(man["status"], "infra_error")
         # the very first log line of a playback
         shutil.rmtree(self.out)
@@ -828,6 +829,15 @@ class CoverageTests(unittest.TestCase):
         short = dict(entry(20, 40), expected_frames=120 * 60)
         self.assertEqual(coverage.measure(rows, 2, [short])["uncovered"], [88])
 
+    def test_a_runaway_match_covers_only_what_the_krec_says_it_lasted(self):
+        rows = play_rows((20, 140), (200, 290))
+        runaway = dict(entry(20, 290), expected_frames=120 * 60)
+        self.assertEqual(coverage.measure(rows, 2, [runaway])["uncovered"], [88])
+        slightly = dict(entry(20, 290), expected_frames=240 * 60)     # 30 s over: the recorded length stands
+        self.assertEqual(coverage.measure(rows, 2, [slightly])["uncovered_s"], 0)
+        unaligned = dict(runaway, go_idx=None)
+        self.assertEqual(coverage.measure(rows, 2, [unaligned])["uncovered_s"], 0)
+
     def test_one_player_and_short_bursts_are_not_gameplay(self):
         self.assertEqual(coverage.measure(play_rows((0, 100), ports=1), 2, [])["gameplay_s"], 0)
         self.assertEqual(coverage.measure(play_rows((0, 100), ports=1), 1, [])["gameplay_s"], 0)
@@ -913,17 +923,73 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(got[0]["error"], got[1]["error"])
 
     def test_a_subprocess_that_dies_is_an_infrastructure_error(self):
-        real = rk.subprocess.run
+        real = rk.subprocess.Popen
 
         def killed(cmd, *a, **k):
             if "--phase" in cmd:
-                return rk.subprocess.CompletedProcess(cmd, -9)
+                cmd = [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
             return real(cmd, *a, **k)
-        with mock.patch.object(rk.subprocess, "run", killed):
+        with mock.patch.object(rk.subprocess, "Popen", killed):
             man, d = self.convert("k", True, outcomes=())
         self.assertEqual(man["status"], "infra_error")
         self.assertIn("ended with status -9", man["error"])
         self.assertEqual([f for f in os.listdir(d) if f.startswith("work-")], [])
+
+    def test_a_finish_step_that_dies_once_is_retried_with_the_playback_kept(self):
+        for isolate in (False, True):
+            real, calls = rk._phase, []
+
+            def once(name, args, iso):
+                calls.append(name)
+                if name == "finish" and calls.count("finish") == 1:
+                    args["manifest"]["half"] = True             # what a half-done step leaves behind
+                    raise rk.PhaseDied("the finish subprocess ended with status -9")
+                return real(name, args, iso)
+            with mock.patch.object(rk, "_phase", once):
+                man, d = self.convert("r%d" % isolate, isolate)
+            self.assertEqual((man["status"], man["match_count"]), ("completed", 1))
+            self.assertNotIn("half", man)
+            self.assertEqual(calls, ["prepare", "finish", "finish"])
+            with open(os.path.join(d, "run.log"), encoding="utf-8") as f:
+                self.assertIn("finish step failed", f.read())
+
+    def test_a_finish_step_that_dies_twice_is_infrastructure(self):
+        real, calls = rk._phase, []
+
+        def dies(name, args, iso):
+            calls.append(name)
+            if name == "finish":
+                raise rk.PhaseDied("the finish subprocess ended with status -9")
+            return real(name, args, iso)
+        with mock.patch.object(rk, "_phase", dies):
+            man, d = self.convert("t", False)
+        self.assertEqual((man["status"], calls.count("finish")), ("infra_error", 2))
+
+    def test_a_subprocess_that_hangs_is_killed_and_is_infrastructure(self):
+        real, started = rk.subprocess.Popen, []
+
+        def hang(cmd, *a, **k):
+            if "--phase" in cmd:
+                self.assertTrue(k.get("start_new_session"))
+                p = real([sys.executable, "-c", "import time; time.sleep(600)"], *a, **k)
+                started.append(p)
+                return p
+            return real(cmd, *a, **k)
+        with mock.patch.object(rk.subprocess, "Popen", hang), mock.patch.object(rk, "PHASE_TIMEOUT_S", 1):
+            man, d = self.convert("hang", True, outcomes=())
+        self.assertEqual(man["status"], "infra_error")
+        self.assertIn("did not finish within 1 s and was killed", man["error"])
+        self.assertEqual([p.returncode for p in started], [-9])
+        with open(os.path.join(d, "run.log"), encoding="utf-8") as f:
+            self.assertIn("INFRASTRUCTURE: the prepare subprocess did not finish", f.read())
+
+    def test_a_stop_request_while_waiting_for_a_permit_starts_no_playback(self):
+        L = tr.StubLauncher([])
+        out = os.path.join(self.d, "stop")
+        man = rk.run_krec("s", 1, out, None, launcher=L, krec_path=tr.KREC, should_stop=lambda: True)
+        self.assertEqual((man["status"], L.calls), ("infra_error", []))
+        self.assertIn("stop requested before the playback", man["error"])
+        self.assertEqual([f for f in os.listdir(os.path.join(out, "s")) if f.startswith("work-")], [])
 
     def test_at_most_two_tape_builds_at_once(self):
         import threading
