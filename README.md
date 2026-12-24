@@ -315,6 +315,10 @@ git -C ../RMG-K-parity checkout ffb63b62b3a2ced12ed6e7cfcd61e292e622abc5
 RMGR_CPP_SRC=$PWD/../RMG-K-parity/Source/RMG-Core python3 rmgr-resim/test_cpp_parity.py
 ```
 
+CI (`.github/workflows/ci.yml`) runs all of this on pull requests and on pushes to `master`,
+and builds both DLLs. It has no private files, so those tests are skipped there, and it checks
+file types only, without a private word list.
+
 ## Before committing
 
 ROMs, krecs, saves, replays, binaries and people's names must never get into this repository.
