@@ -164,6 +164,15 @@ class Capture:
         self.log("wrote %s: %d frames (+%d countdown, %d pause), end %s, placements %s" % (
             os.path.basename(path), len(match["frames"]), len(match["countdown"]), npause,
             match.get("end"), match.get("placements")))
+        self._release(match)
+
+    @staticmethod
+    def _release(match):
+        """Drop a written match's per-frame data: the recorder keeps every match it opened, and at
+        1.5 KiB or more a frame a long session would end up holding over a gigabyte. Settings,
+        seeds, end (which carries the frame count) and placements stay."""
+        for key in ("frames", "countdown", "pauses", "seed_log", "status_log"):
+            match[key] = type(match[key])()
 
     def frame(self, mem, stub_frame):
         """One UpdateScreen worth of RDRAM."""

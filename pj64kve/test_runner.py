@@ -16,6 +16,8 @@ import run_batch as rb  # noqa: E402
 import run_krec as rk  # noqa: E402
 import tape as tapemod  # noqa: E402
 import localconfig  # noqa: E402
+sys.path.insert(0, os.path.join(HERE, "..", "pj64k-archive"))
+from test_convert import block, inp, make_pj64k  # noqa: E402
 
 # private files: <samples>/67a0ba010102.krec (subfolders are searched) and <fixtures>/67a0ba010102-4.rmgr
 FIXTURES = os.environ.get("PJ64KREC_FIXTURES") or localconfig.get_path("tests", "rmgr_fixtures")
@@ -301,19 +303,20 @@ class SlotLauncherCommandTests(unittest.TestCase):
     def test_here_without_a_lease_tool(self):
         l = rk.SlotLauncher(root="/w", host="", lease_command="", template="")
         cmd = l.command("/w/slots/slot1", "/w/slots/slot1/in/x.tape", "r1", 2, 100.7)
-        self.assertEqual(cmd, [os.path.join(HERE, "slot", "run_one.sh"), "/w/slots/slot1",
+        self.assertEqual(cmd, ["env", "PJ64KVE_NORENDER=1", os.path.join(HERE, "slot", "run_one.sh"), "/w/slots/slot1",
                                "/w/slots/slot1/in/x.tape", "r1", "2", "100"])
 
     def test_other_host_template_and_lease_tool(self):
         l = rk.SlotLauncher(root="/w", host="box", user="", lease_command="", template="/t")
         cmd = l.command("/w/slots/slot1", "T", "r1", 2, 100)
         self.assertEqual(cmd[0], "ssh")
-        self.assertEqual(cmd[cmd.index("box"):][:4], ["box", "env", "TEMPLATE=/t", "/w/src/pj64kve/slot/run_one.sh"])
+        self.assertEqual(cmd[cmd.index("box"):][:5], ["box", "env", "TEMPLATE=/t", "PJ64KVE_NORENDER=1",
+                                                        "/w/src/pj64kve/slot/run_one.sh"])
         l = rk.SlotLauncher(root="/w", host="box", agent="me", klass="low", template="",
                             lease_command="/bin/lease run --host {host} --class {class} --who {who} --agent {agent} --")
         cmd = l.command("/w/slots/slot1", "T", "r1", 2, 100)
-        self.assertEqual(cmd[:14], ["/bin/lease", "run", "--host", "box", "--class", "low", "--who", "pj64kve-r1",
-                                    "--agent", "me", "--", "env", "PJ64KVE_EXPECT_LEASE=1",
+        self.assertEqual(cmd[:15], ["/bin/lease", "run", "--host", "box", "--class", "low", "--who", "pj64kve-r1",
+                                    "--agent", "me", "--", "env", "PJ64KVE_EXPECT_LEASE=1", "PJ64KVE_NORENDER=1",
                                     "/w/src/pj64kve/slot/run_one.sh"])
 
     def test_a_root_with_spaces_or_relative_is_refused(self):
@@ -338,6 +341,164 @@ class SlotLauncherCommandTests(unittest.TestCase):
             with open(os.path.join(r["fetched"], "copy")) as f:
                 self.assertEqual(f.read(), "tape bytes")
             self.assertFalse(os.path.exists(os.path.join(l.slot_dir(1), "out", "r1")))
+
+
+class MarkerLauncher:
+    """A successful playback that recorded no match, with the plugin's RENDER_MODE (None: a stale plugin)."""
+
+    def __init__(self, draw, marker, rc=0, text=""):
+        self.draw, self.marker, self.rc, self.text = draw, marker, rc, text
+
+    def play(self, slot, tape_path, run_name, cf, max_seconds, log, wall_limit):
+        tape = tapemod.read_tape(tape_path)
+        d = tempfile.mkdtemp(prefix="fetch-", dir=os.path.dirname(tape_path))
+        os.makedirs(os.path.join(d, "rmgr"))
+        open(os.path.join(d, "PJ64KVE_DONE"), "w").close()
+        with open(os.path.join(d, "rmgr", "RECORDER_DONE"), "w") as f:
+            f.write("files=0 frames=%d aborted=0 bad_layout=0\n" % sum(
+                isinstance(e, tapemod.Values) for e in tape.events))
+        if self.marker:
+            with open(os.path.join(d, "rmgr", "RENDER_MODE"), "w") as f:
+                f.write(self.marker + "\n")
+        return {"rc": self.rc, "text": self.text, "fetched": d}
+
+
+class RenderModeTests(unittest.TestCase):
+    """The mode that counts is the one the plugin reports, not the one that was asked for."""
+
+    SKIPPED = "mode=norender skipped=90 forwarded=0"
+
+    def convert(self, launcher):
+        with tempfile.TemporaryDirectory() as d:
+            krec = os.path.join(d, "600000000102.krec")
+            with open(krec, "wb") as f:
+                f.write(make_pj64k([inp(block(), block())] * 100, stamp=0x60000000))
+            man = rk.run_krec("600000000102", 1, os.path.join(d, "out"), None, launcher=launcher, krec_path=krec)
+            sess = os.path.join(d, "out", "600000000102")
+            sidecar = None
+            if os.path.exists(os.path.join(sess, "sidecar.json")):
+                with open(os.path.join(sess, "sidecar.json"), encoding="utf-8") as f:
+                    sidecar = json.load(f)
+            with open(os.path.join(sess, "run.log"), encoding="utf-8") as f:
+                return man, sidecar, f.read()
+
+    def test_confirmed_no_drawing_is_recorded(self):
+        man, sidecar, log = self.convert(MarkerLauncher(False, self.SKIPPED))
+        self.assertEqual(man["status"], "completed", man)
+        self.assertEqual(sidecar["render"], {"asked": "no drawing", "plugin": {
+            "mode": "norender", "skipped": 90, "forwarded": 0}})
+        self.assertIn("plugin reported", log)
+
+    def test_unconfirmed_no_drawing_fails_the_run(self):
+        for marker in (None, "mode=draw skipped=0 forwarded=90", "mode=norender skipped=89 forwarded=1",
+                       "mode=norender skipped=0 forwarded=0"):
+            man, sidecar, _log = self.convert(MarkerLauncher(False, marker))
+            self.assertEqual(man["status"], "infra_error", marker)
+            self.assertIn("no drawing was asked", man["error"])
+            self.assertIsNone(sidecar)
+
+    def test_drawing_accepts_a_plugin_that_says_nothing_but_not_one_that_skips(self):
+        for marker in (None, "mode=draw skipped=0 forwarded=90"):
+            self.assertEqual(self.convert(MarkerLauncher(True, marker))[0]["status"], "completed", marker)
+        self.assertEqual(self.convert(MarkerLauncher(True, self.SKIPPED))[0]["status"], "infra_error")
+
+    def test_the_runner_script_stopping_early_is_reported_in_its_words(self):
+        text = "NO-DRAWING NOT CONFIRMED by the video plugin: rebuild it\nrun_one rc=8"
+        man = self.convert(MarkerLauncher(False, None, rc=8, text=text))[0]
+        self.assertEqual(man["status"], "infra_error")
+        self.assertIn("NO-DRAWING NOT CONFIRMED", man["error"])
+
+    def test_the_job_is_told_the_mode_either_way(self):
+        for draw, want in ((True, "PJ64KVE_NORENDER=0"), (False, "PJ64KVE_NORENDER=1")):
+            l = rk.SlotLauncher(root="/w", host="", lease_command="", template="", draw=draw, env={"A": "1"})
+            self.assertEqual(l.command("/w/s", "T", "r", 2, 1)[:3], ["env", want, "A=1"])
+
+    def test_the_batch_passes_its_drawing_choice_on(self):
+        for draw, want in ((None, False), (True, True), (False, True)):
+            seen = []
+
+            def runner(sid, slot, out, timeout_s, **kw):
+                seen.append(kw)
+                return {"session": sid, "status": "completed", "match_count": 0, "categories": {}}
+            with tempfile.TemporaryDirectory() as d:
+                rb.Batch(["a"], d, 1, runner=runner, sleep=lambda s: None, draw=draw).run()
+            self.assertEqual(("draw" in seen[0], seen[0].get("draw")), (want, draw))
+
+    def test_config_values(self):
+        probe = ("import sys; sys.path.insert(0, %r); sys.path.insert(0, %r); import run_krec as k; "
+                 "print(k.DEFAULT_DRAW)" % (HERE, os.path.join(HERE, "..", "pj64k-archive")))
+        with tempfile.TemporaryDirectory() as d:
+            for text, want in (("", "False"), ("[runner]\ndraw = yes\n", "True"), ("[runner]\ndraw = no\n", "False"),
+                               ("[runner]\ndraw = maybe\n", "")):
+                ini = os.path.join(d, "c.ini")
+                with open(ini, "w") as f:
+                    f.write(text)
+                r = subprocess.run([sys.executable, "-B", "-c", probe], capture_output=True, text=True,
+                                   env=dict(os.environ, PJ64KREC2RMGR_CONFIG=ini))
+                self.assertEqual(r.stdout.strip(), want, r.stderr)
+
+    def test_stale_and_missing_dlls_are_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            for folder, dll, sources in rk.DLLS:
+                os.makedirs(os.path.join(d, folder, "build"))
+                for name in sources.split():
+                    with open(os.path.join(d, folder, name), "w") as f:
+                        f.write(name)
+                open(os.path.join(d, folder, "build", dll), "w").close()
+                subprocess.run("cat %s | sha256sum > build/%s.sources" % (sources, dll), shell=True,
+                               cwd=os.path.join(d, folder), check=True)
+            self.assertEqual(rk.stale_dlls("", "", d), [])
+            with open(os.path.join(d, "pj64kve", "gfxwrap", "ring.h"), "a") as f:
+                f.write("changed")
+            os.remove(os.path.join(d, "pj64kve", "stub", "build", "kailleraclient.dll"))
+            got = rk.stale_dlls("", "", d)
+        self.assertEqual(len(got), 2, got)
+        self.assertTrue(all("rebuild it: make -C" in g for g in got), got)
+
+    def test_the_makefiles_stamp_the_same_sources(self):
+        for folder, _dll, sources in rk.DLLS:
+            with open(os.path.join(HERE, "..", folder, "Makefile"), encoding="utf-8") as f:
+                self.assertIn("cat %s | sha256sum" % sources, f.read())
+
+
+class PlaybackGateTests(unittest.TestCase):
+    """run_playback.sh with stand-ins for Wine and Xvfb: no drawing needs the plugin's confirmation."""
+
+    def play(self, marker):
+        with tempfile.TemporaryDirectory() as d:
+            slot, bin_ = os.path.join(d, "slot"), os.path.join(d, "bin")
+            os.makedirs(bin_)
+            os.makedirs(os.path.join(slot, "emu", "Project64KVE", "Plugin"))
+            for path in (os.path.join(slot, ".setup-ok"),
+                         os.path.join(slot, "emu", "Project64KVE", "Plugin", "PJ64KVEWrap.dll")):
+                open(path, "w").close()
+            tape = os.path.join(d, "x.tape")
+            tapemod.write_tape(tapemod.build_tape(make_pj64k([inp(block(), block())] * 10)), tape)
+            fake = {"wineserver": "exit 0\n", "Xvfb": "echo 99 >&5\nexec sleep 60\n",
+                    "wine": 'o=$(dirname "$PJ64KVE_TAPE")\n' + (
+                        'echo "%s" > "$o/rmgr/RENDER_MODE"\n' % marker if marker else "")
+                    + 'echo "PJ64KVEWrap: RDRAM attached" > "$o/rmgr/recorder.log"\n'
+                    + ('sleep 1; : > "$o/rmgr/RECORDER_DONE"; : > "$o/PJ64KVE_DONE"\n' if marker else "")
+                    + "exec sleep 60\n"}
+            for name, body in fake.items():
+                with open(os.path.join(bin_, name), "w") as f:
+                    f.write("#!/bin/sh\n" + body)
+                os.chmod(os.path.join(bin_, name), 0o755)
+            env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"], PJ64KVE_NORENDER="1", RUN="r")
+            env.pop("PJ64KVE_SLOT_LOCK_HELD", None)
+            return subprocess.run(["bash", os.path.join(HERE, "slot", "run_playback.sh"), slot, tape, "30"],
+                                  capture_output=True, text=True, env=env, timeout=90)
+
+    @unittest.skipUnless(os.path.isdir("/dev/shm"), "no /dev/shm")
+    def test_a_stale_plugin_stops_the_playback_at_once(self):
+        r = self.play(None)
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertIn("NO-DRAWING NOT CONFIRMED", r.stdout)
+
+    @unittest.skipUnless(os.path.isdir("/dev/shm"), "no /dev/shm")
+    def test_a_confirming_plugin_plays_on(self):
+        r = self.play("mode=norender skipped=1 forwarded=0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 class SlotLauncherTimingTests(unittest.TestCase):

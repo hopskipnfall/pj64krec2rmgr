@@ -44,3 +44,13 @@ def get_path(section, key, default=""):
 def get_list(section, key):
     """Comma-separated values as a tuple (empty when absent)."""
     return tuple(x.strip() for x in get(section, key).replace("\n", ",").split(",") if x.strip())
+
+
+def get_bool(section, key, default):
+    """yes/no, true/false, on/off, 1/0; default when the key is absent or empty."""
+    v = get(section, key).lower()
+    if not v:
+        return default
+    if v not in _CONFIG.BOOLEAN_STATES:
+        raise ValueError("%s: [%s] %s must be yes or no, not %r" % (path(), section, key, v))
+    return _CONFIG.BOOLEAN_STATES[v]

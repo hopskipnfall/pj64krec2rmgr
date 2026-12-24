@@ -11,7 +11,8 @@
 #            2 PJ64KVE_ERROR   3 TIMEOUT (MAX_SECONDS)   4 STALLED (no frame
 #            progress for $STALL_SECONDS, default 120)   5 emulator exited
 #            without DONE   6 Xvfb failed   7 slot busy (another run holds the
-#            lock)   8 bad arguments/setup missing   130/143 INT/TERM
+#            lock)   8 bad arguments/setup missing, or no drawing asked but not
+#            confirmed by the plugin (PJ64KVE_NORENDER=1)   130/143 INT/TERM
 # One emulator per slot dir: guarded by flock on SLOT/.lock.
 # The frame limiter is forced on by netplay; PJ64KVE_LIMITER=on|off toggles it
 # (see start_playback.md). PJ64KVE_SHOT_EVERY=N holds/screenshots every N frames.
@@ -100,6 +101,13 @@ while :; do
         shot "$OUT/frames/$(basename "$g").png" 95
         touch "$g.done"
     done
+    # not drawing was asked for: stop at once unless the plugin says it is doing that (a stale DLL draws)
+    if [ $REC = 1 ] && [ "${PJ64KVE_NORENDER:-0}" = 1 ] && grep -q "RDRAM attached" "$OUT/rmgr/recorder.log" 2>/dev/null \
+            && ! grep -q "^mode=norender " "$OUT/rmgr/RENDER_MODE" 2>/dev/null; then
+        echo "NO-DRAWING NOT CONFIRMED by the video plugin: rebuild PJ64KVEWrap.dll (make -C pj64kve/gfxwrap dll)" \
+            | tee "$OUT/rmgr/RECORDER_ERROR"
+        RC=8; break
+    fi
     if [ $REC = 1 ] && [ -e "$OUT/rmgr/RECORDER_ERROR" ]; then RC=2; break; fi
     if [ $REC = 1 ] && ! kill -0 $CP 2>/dev/null && [ ! -e "$OUT/rmgr/RECORDER_DONE" ]; then
         echo "capture.py exited without a marker" > "$OUT/rmgr/RECORDER_ERROR"; RC=2; break

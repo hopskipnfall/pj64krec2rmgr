@@ -434,7 +434,7 @@ class Batch:
                  reclaim_min_s=60.0, allow_check_s=60.0, infra_backoff_s=300.0, infra_max=5,
                  sleep=time.sleep, clock=time.time, log=None, sources=None, keep_krec=True,
                  keep_tape=False, cf_retry=False, cf_first="hint", min_free_bytes=0, disk_free=None, disk_wait_s=60.0,
-                 reachable=None, host_wait_s=60.0, host_wait_max_s=600.0, isolate=False):
+                 reachable=None, host_wait_s=60.0, host_wait_max_s=600.0, isolate=False, draw=None):
         self.sessions, self.out, self.max_slots = list(sessions), out, max(1, max_slots)
         self.board = board
         self.runner = runner or rk.run_krec
@@ -456,6 +456,7 @@ class Batch:
         self.active = 0
         self.infra_count = {}
         self.dropped = {}                    # session -> infrastructure failures it was given up after
+        self.draw = draw                     # None: run_krec's configured default
         self.isolate = isolate               # tape work in short-lived subprocesses (run_krec._phase)
         self.reachable = reachable           # () -> bool: is the other machine up? (None: never waits for it)
         self.host_wait_s, self.host_wait_max_s = host_wait_s, host_wait_max_s
@@ -542,6 +543,8 @@ class Batch:
                 extra["cf_first"] = self.cf_first
             if self.isolate:
                 extra["isolate"] = True
+            if self.draw is not None:
+                extra["draw"] = self.draw
             man = self.runner(sid, slot, self.out, None, src_dir=self.src_dir, cf_table=self.cf_table,
                               attempt=attempt, klass=rk.DEFAULT_CLASS, should_stop=self.should_stop, **extra)
             if man.get("status") != "error":
@@ -866,6 +869,8 @@ def main(argv=None):
     ap.add_argument("--no-sync", action="store_true", help="with [runner] host: do not copy the tools there first")
     ap.add_argument("--no-keep-krec", action="store_true",
                     help="do not copy each krec into its output folder (source path and sha256 are recorded)")
+    ap.add_argument("--draw", action=argparse.BooleanOptionalAction, default=None,
+                    help="let the emulator draw (watching, debugging); default: [runner] draw, else no")
     ap.add_argument("--keep-tape", action="store_true", help="copy each session's tape into its output folder")
     ap.add_argument("--no-cf-retry", action="store_true",
                     help="never replay at the other counter factor, even when the first pass looks wrong")
@@ -894,7 +899,7 @@ def main(argv=None):
               sources=sources, keep_krec=not a.no_keep_krec, keep_tape=a.keep_tape,
               cf_retry=not a.no_cf_retry, cf_first=a.cf_first, min_free_bytes=int(a.min_free_gb * 1e9),
               reachable=host_reachable if rk.HOST and not a.no_board else None,
-              isolate=True)
+              isolate=True, draw=a.draw)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda s, f: b.request_stop("signal %d" % s))
     try:

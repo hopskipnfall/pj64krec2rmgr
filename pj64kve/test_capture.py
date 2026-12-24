@@ -6,6 +6,7 @@ import struct
 import sys
 import tempfile
 import threading
+import tracemalloc
 import unittest
 import zlib
 
@@ -80,7 +81,7 @@ class FrameLoop(unittest.TestCase):
             self.assertTrue(client.startswith(b"PJ64KVE converter 2"))
             self.assertEqual(len(cap.rec.matches), 1)
             m = cap.rec.matches[0]
-            self.assertEqual(len(m["frames"]), 40)
+            self.assertEqual((m["end"][2], m["frames"]), (40, []))  # written, then the frames are let go
             self.assertEqual(m["scene_seed"], s0)                 # captured on the switch to 0x16
             self.assertEqual(m["scene_seed_prev"], 8)             # the previous frame's RNG
             self.assertEqual(m["end"][0], 1)                      # normal end
@@ -352,6 +353,59 @@ class Failures(unittest.TestCase):
             with self.assertRaises(capture.RingStalled):
                 capture.consume(ring, capture.Capture(fake_tape(), d, "r"), parent_pid=os.getppid() + 1)
             ring.close()
+
+
+class MemoryTests(unittest.TestCase):
+    """A written match's frames are let go: memory must not grow with the number of matches."""
+
+    MATCHES, FRAMES = 12, 200
+
+    def session(self, cap, n):
+        """Feeds n matches, yielding the traced memory after each."""
+        s0 = 0x11111111
+
+        def mem(scr, status):
+            m = base_mem()
+            m.w8(ssb.CURRENT_SCREEN, scr)
+            m.w32(ssb.RNG_SEED, s0 if scr == 0x16 else 7)
+            if scr == 0x16:
+                set_match(m, status, stocks=(3, -1 if status == 5 else 3), seed=s0)
+            return m
+        script = [mem(0x1B, 0), mem(0x16, 0)] + [mem(0x16, 1)] * self.FRAMES + [mem(0x16, 5), mem(0x1B, 0)]
+        for _ in range(n):
+            for m in script:
+                cap.frame(m, cap.frames + 1)
+            yield tracemalloc.get_traced_memory()[0]
+
+    def run_session(self, d, keep=False):
+        tp = fake_tape()
+        cap = capture.Capture(tp, d, "t")
+        if keep:
+            cap._release = lambda match: None
+        tracemalloc.start()
+        try:
+            held = list(self.session(cap, self.MATCHES))
+        finally:
+            tracemalloc.stop()
+        cap.finish()
+        out = []
+        for path in cap.files:
+            with open(path, "rb") as f:
+                data = f.read()
+            out.append((os.path.basename(path), data[152:]))    # the header holds a random file id
+        return held, out, cap
+
+    def test_memory_levels_off_and_the_files_are_the_same(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            held, files, cap = self.run_session(a)
+            held_keeping, files_keeping, _ = self.run_session(b, keep=True)
+        self.assertEqual(len(files), self.MATCHES)
+        self.assertEqual(files, files_keeping)
+        self.assertEqual([n for n, _ in files], ["t-%d.rmgr" % i for i in range(1, self.MATCHES + 1)])
+        self.assertEqual([m["end"][2] for m in cap.rec.matches], [self.FRAMES] * self.MATCHES)
+        growth, growth_keeping = held[-1] - held[2], held_keeping[-1] - held_keeping[2]
+        self.assertGreater(growth_keeping, 1_000_000)          # the measurement sees kept frames
+        self.assertLess(growth, growth_keeping / 20, (held, held_keeping))
 
 
 class RingProtocol(unittest.TestCase):
