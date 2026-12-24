@@ -1447,19 +1447,19 @@ class BatchRobustnessTests(unittest.TestCase):
             class R:
                 def __init__(self, rc, out="", err=""):
                     self.returncode, self.stdout, self.stderr = rc, out, err
-            clear = rb.other_runs(ssh=lambda *c: R(1), proc_dir=proc)
+            clear = rb.other_runs(ssh=lambda *c: R(1), proc_dir=proc, host="")
             self.assertEqual(len(clear), 1)
             self.assertIn("pid 101", clear[0])
             shutil.rmtree(os.path.join(proc, "101"))
-            self.assertEqual(rb.other_runs(ssh=lambda *c: R(1), proc_dir=proc), [])
+            self.assertEqual(rb.other_runs(ssh=lambda *c: R(1), proc_dir=proc, host=""), [])
             m = rb.other_runs(ssh=lambda *c: R(0, "4242 /bin/bash /srv/pj64kve/src/pj64kve/slot/run_one.sh slot1\n"),
-                              proc_dir=proc)
+                              proc_dir=proc, host="")
             self.assertIn("run_one.sh is running on this machine", m[0])
-            self.assertIn("could not check", rb.other_runs(ssh=lambda *c: R(255, "", "ssh: no route"), proc_dir=proc)[0])
+            self.assertIn("could not check", rb.other_runs(ssh=lambda *c: R(255, "", "ssh: no route"), proc_dir=proc, host="")[0])
 
             def boom(*c):
                 raise OSError("ssh missing")
-            self.assertIn("could not check", rb.other_runs(ssh=boom, proc_dir=proc)[0])
+            self.assertIn("could not check", rb.other_runs(ssh=boom, proc_dir=proc, host="")[0])
         finally:
             shutil.rmtree(proc)
 
