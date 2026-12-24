@@ -6,6 +6,10 @@
 //   PJ64KVE_RING     Windows path of the ring file (created by capture.py). Without it the
 //                    plugin is a pure pass-through.
 //   PJ64KVE_OUT      directory for recorder.log (plugin log)
+//   PJ64KVE_NORENDER=1  do not draw: ProcessDList is not forwarded, only its effect on the game is
+//                    reproduced (see SkipDisplayList). The plugin itself draws unless told not to; the
+//                    runner asks for no drawing by default. What it really does is written to
+//                    PJ64KVE_OUT/RENDER_MODE, which the runner checks.
 //   PJ64KVE_FORWARD  plugin to forward to (default: first line of PJ64KVEWrap.fwd next to this
 //                    DLL, else Jabo_Direct3D7.dll)
 #include <windows.h>
@@ -20,6 +24,7 @@
 #include <string>
 #include <thread>
 
+#include "atomicfile.h"
 #include "ring.h"
 
 #define EXPORT extern "C" __declspec(dllexport)
@@ -114,6 +119,37 @@ F Fwd(const char* name)
     return g_Jabo ? reinterpret_cast<F>(GetProcAddress(g_Jabo, name)) : nullptr;
 }
 
+// ---------------------------------------------------------------- not drawing (PJ64KVE_NORENDER=1)
+bool g_NoRender = false;
+DWORD* g_MiIntr = nullptr;
+void (*g_CheckInterrupts)(void) = nullptr;
+
+// What Jabo_Direct3D7 does to the emulated machine for one display list, measured over a whole
+// session (14948 lists): it ORs the DP interrupt bit into MI_INTR_REG and calls CheckInterrupts
+// before ProcessDList returns. No DPC or VI register and no RDRAM/DMEM/IMEM byte changes.
+void SkipDisplayList()
+{
+    *g_MiIntr |= 0x20;                  // MI_INTR_DP
+    g_CheckInterrupts();
+}
+
+// Display lists handled each way, for RENDER_MODE.
+std::atomic<uint32_t> g_Skipped{0}, g_Forwarded{0};
+
+// Test only (PJ64KVE_PROBE=1, drawing): does Jabo raise the DP interrupt for every list, as
+// SkipDisplayList assumes? Counts go to recorder.log when the ring closes.
+bool g_Probe = false;
+bool g_SawDpCall = false;               // CheckInterrupts was called with the DP bit set
+uint32_t g_NoDpCall = 0, g_DpClearAfter = 0, g_DpSetBefore = 0;
+
+void ProbeCheckInterrupts()
+{
+    if (*g_MiIntr & 0x20) g_SawDpCall = true;
+    g_CheckInterrupts();
+}
+
+bool Skipping() { return g_NoRender && g_MiIntr && g_CheckInterrupts; }
+
 // ---------------------------------------------------------------- stub access
 typedef int(__cdecl* IntFn)(void);
 int StubCall(const char* name, IntFn& cache)
@@ -151,6 +187,18 @@ void Log(const std::string& line)
     f << line << "\n";
 }
 
+// What the plugin does with display lists and how many it has handled so far. Written at the start
+// (the runner stops at once when it is missing or wrong) and again when the ring closes.
+void WriteRenderMode()
+{
+    if (g_OutDir.empty()) return;
+    const std::string text = std::string("mode=") + (Skipping() ? "norender" : "draw") +
+                             " skipped=" + std::to_string(g_Skipped.load()) +
+                             " forwarded=" + std::to_string(g_Forwarded.load()) + "\n";
+    if (!WriteFileAtomically(std::filesystem::path(g_OutDir) / "RENDER_MODE", text))
+        Log("[ERROR] cannot write RENDER_MODE");
+}
+
 bool OpenRing(const char* path)
 {
     HANDLE f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -178,6 +226,11 @@ void CloseRingLocked(bool aborted)
 {
     if (!g_Ring || g_Closed) return;
     g_Closed = true;
+    WriteRenderMode();                  // before the consumer can see `closed` and finish
+    if (g_Probe && !Skipping())
+        Log("dp probe: lists=" + std::to_string(g_Forwarded.load()) + " without_interrupt_call=" +
+            std::to_string(g_NoDpCall) + " dp_clear_on_return=" + std::to_string(g_DpClearAfter) +
+            " dp_already_set_before=" + std::to_string(g_DpSetBefore));
     *U32(RING_OFF_ABORTED) = aborted ? 1 : 0;
     MemoryBarrier();
     *U32(RING_OFF_CLOSED) = 1;
@@ -301,6 +354,8 @@ void InitFromEnvironment()
         std::filesystem::create_directories(g_OutDir, ec);
     }
     if (const char* r = std::getenv("PJ64KVE_RING"); r && *r) OpenRing(r);
+    if (const char* n = std::getenv("PJ64KVE_NORENDER"); n && !std::strcmp(n, "1")) g_NoRender = true;
+    if (const char* p = std::getenv("PJ64KVE_PROBE"); p && !std::strcmp(p, "1")) g_Probe = true;
 }
 } // namespace
 
@@ -342,6 +397,10 @@ EXPORT BOOL CALL InitiateGFX(GFX_INFO info)
 {
     InitFromEnvironment();
     g_Window = info.hWnd;
+    g_MiIntr = info.MI_INTR_REG;
+    g_CheckInterrupts = info.CheckInterrupts;
+    WriteRenderMode();                  // before "RDRAM attached" below, which the runner waits for
+    Log(Skipping() ? "PJ64KVEWrap: not drawing (PJ64KVE_NORENDER=1)" : "PJ64KVEWrap: drawing");
     if (g_Ring)
     {
         if (!info.MemoryBswaped || !info.RDRAM)
@@ -360,6 +419,7 @@ EXPORT BOOL CALL InitiateGFX(GFX_INFO info)
     LoadJabo();
     if (!g_Jabo) Log("[ERROR] cannot load the forward target " + g_ForwardName);
     auto f = Fwd<BOOL(CALL*)(GFX_INFO)>("InitiateGFX");
+    if (g_Probe && g_CheckInterrupts) info.CheckInterrupts = ProbeCheckInterrupts;
     return f ? f(info) : FALSE;
 }
 EXPORT void CALL MoveScreen(int x, int y)
@@ -368,7 +428,16 @@ EXPORT void CALL MoveScreen(int x, int y)
 }
 EXPORT void CALL ProcessDList(void)
 {
-    if (auto f = Fwd<void(CALL*)()>("ProcessDList")) f();
+    if (Skipping()) { g_Skipped++; SkipDisplayList(); return; }
+    g_Forwarded++;
+    auto f = Fwd<void(CALL*)()>("ProcessDList");
+    if (!f) return;
+    if (!g_Probe || !g_MiIntr) { f(); return; }
+    if (*g_MiIntr & 0x20) g_DpSetBefore++;
+    g_SawDpCall = false;
+    f();
+    if (!g_SawDpCall) g_NoDpCall++;
+    if (!(*g_MiIntr & 0x20)) g_DpClearAfter++;
 }
 EXPORT void CALL ProcessRDPList(void)
 {

@@ -21,6 +21,15 @@ import verdict  # noqa: E402
 from test_convert import GAME, block, inp, make_pj64k  # noqa: E402
 from test_layouts import chat, drop, make_krc0, make_raw  # noqa: E402
 
+
+
+def setUpModule():
+    # rb.main() refuses to start without built DLLs, which these tests do not need
+    patch = mock.patch.object(rk, "dll_problems", return_value=[])
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 STAMP = 0x64F9B0EF
 NOTHING_UNPLAYED = {"gameplay_s": 0, "uncovered_s": 0, "uncovered": []}
 

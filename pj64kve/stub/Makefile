@@ -24,6 +24,7 @@ $(B)/test_tape_play: test_tape_play.c tape_play.c tape_play.h | $(B)
 dll: $(B)/kailleraclient.dll
 $(B)/kailleraclient.dll: kailleraclient.c autostart.c autostart.h tape_play.c tape_play.h kailleraclient.def | $(B)
 	$(WINCC) $(WINCFLAGS) -shared -o $@ kailleraclient.c autostart.c tape_play.c kailleraclient.def -lcomctl32
+	cat kailleraclient.c autostart.c autostart.h tape_play.c tape_play.h kailleraclient.def | sha256sum > $@.sources   # run_krec.py --sync compares this to find a stale build
 
 smoke: $(B)/smoke.exe
 $(B)/smoke.exe: smoke.c | $(B)

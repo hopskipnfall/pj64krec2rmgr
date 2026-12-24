@@ -56,6 +56,12 @@ DEFAULT_CLASS = localconfig.get("lease", "class", "default")
 BOARD_AGENT = localconfig.get("board", "agent", "pj64krec2rmgr")
 DEFAULT_SRC_DIR = localconfig.get_path("paths", "krec_dir", ".")
 DEFAULT_CF_STATE = localconfig.get_path("paths", "cf_table")
+# not drawing gives the same files (the game cannot tell) for much less CPU; draw to watch or debug
+DEFAULT_DRAW = localconfig.get_bool("runner", "draw", False)
+# the DLLs and what each is built from (the Makefiles record a hash of these beside the DLL)
+DLLS = (("pj64kve/stub", "kailleraclient.dll",
+         "kailleraclient.c autostart.c autostart.h tape_play.c tape_play.h kailleraclient.def"),
+        ("pj64kve/gfxwrap", "PJ64KVEWrap.dll", "gfxwrap.cpp gfxwrap.def ring.h atomicfile.h"))
 PLAYBACK_FPS = 30.0            # game frames per wall second; 37-60 measured, 30 leaves room for a loaded machine
 TIMEOUT_FACTOR = 1.5
 TIMEOUT_EXTRA_S = 300
@@ -170,13 +176,16 @@ class SlotLauncher:
     or on `host` over ssh; through `lease_command` when one is given."""
 
     def __init__(self, klass=DEFAULT_CLASS, host=HOST, user=REMOTE_USER, agent=BOARD_AGENT,
-                 lease_command=LEASE_COMMAND, root=REMOTE_ROOT, template=TEMPLATE):
+                 lease_command=LEASE_COMMAND, root=REMOTE_ROOT, template=TEMPLATE, draw=DEFAULT_DRAW,
+                 env=None):
         # the slot paths go into shell command lines unquoted
         if not re.fullmatch(r"[\w./+-]+", root or "") or not root.startswith("/"):
             raise ValueError("[runner] root must be an absolute path without spaces or shell characters, "
                              "not %r" % root)
         self.klass, self.host, self.user, self.agent = klass, host, user, agent
         self.lease_command, self.root, self.template = lease_command, root, template
+        self.draw = bool(draw)
+        self.env = dict(env or {})          # extra environment of the playback job
 
     def slot_dir(self, slot):
         return "%s/slots/slot%d" % (self.root, slot)
@@ -202,8 +211,9 @@ class SlotLauncher:
             env.append("TEMPLATE=" + self.template)
         if self.lease_command:
             env.append("PJ64KVE_EXPECT_LEASE=1")     # run_one.sh warns when the lease tool gives it no lease id
-        if env:
-            job = ["env"] + env + job
+        env.append("PJ64KVE_NORENDER=%d" % (not self.draw))       # always said: nothing inherited decides it
+        env += ["%s=%s" % kv for kv in sorted(self.env.items())]
+        job = ["env"] + env + job
         if self.lease_command:
             values = {"{host}": self.host, "{class}": self.klass, "{agent}": self.agent,
                       "{who}": "pj64kve-" + run_name}
@@ -390,6 +400,26 @@ def inspect_run(fetched, rc, frames_expected):
         info["abnormal"] = True
         info["abnormal_detail"] = "; ".join(problems + info["markers"])
     return info
+
+
+def read_render_mode(fetched):
+    """What the video plugin said it did, from rmgr/RENDER_MODE -> {"mode", "skipped", "forwarded"} or None."""
+    text = _read(os.path.join(fetched, "rmgr", "RENDER_MODE")) if fetched else ""
+    m = re.fullmatch(r"mode=(norender|draw) skipped=(\d+) forwarded=(\d+)", text)
+    return {"mode": m.group(1), "skipped": int(m.group(2)), "forwarded": int(m.group(3))} if m else None
+
+
+def render_problem(draw, reported):
+    """Why a successful playback is not what was asked for, or None. draw: what was asked."""
+    if draw:
+        return "drawing was asked but the plugin did not draw" if reported and reported["mode"] != "draw" else None
+    if reported is None:
+        return "no drawing was asked and the video plugin did not say what it did (a stale PJ64KVEWrap.dll?)"
+    # skipped=0 is fine: a krec can end before the game's first display list
+    if reported["mode"] != "norender" or reported["forwarded"]:
+        return "no drawing was asked but the video plugin reported mode=%(mode)s skipped=%(skipped)d " \
+               "forwarded=%(forwarded)d" % reported
+    return None
 
 
 def is_enospc(e):
@@ -586,6 +616,7 @@ def _phase_finish(a):
             "stub_client": slot_info.get("stub_client"), "rom": slot_info.get("rom"),
             "wine": slot_info.get("wine"), "host": slot_info.get("host"),
             "rom_database_counter_factor": slot_info.get("rom_database_counter_factor"),
+            "render": manifest.get("render"),
             "cf": {"value": tape.cf, "source": tape.cf_source},
             "save_file": slot_info.get("save_file"),
             "wrapper_stub_recorder_git": gi,
@@ -731,12 +762,25 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
         log("launcher rc=%s" % res["rc"])
         for line in (res.get("text") or "").splitlines()[-40:]:
             log("| " + line)
-        if res.get("infra") or res["rc"] in (7, 8, 255):
-            why = res.get("infra") or "run_one rc=%s" % res["rc"]
+        draw = getattr(launcher, "draw", None)        # None: a launcher with no drawing setting
+        reported = read_render_mode(res.get("fetched"))
+        problem = None
+        if draw is not None:
+            manifest["render"] = {"asked": "draw" if draw else "no drawing", "plugin": reported}
+            log("drawing: asked %s, plugin reported %s" % (manifest["render"]["asked"], reported))
+            if res["rc"] == 0 and not res.get("infra"):
+                problem = render_problem(draw, reported)
+        if problem or res.get("infra") or res["rc"] in (7, 8, 255):
+            why = problem or res.get("infra") or "run_one rc=%s" % res["rc"]
+            for line in (res.get("text") or "").splitlines():
+                if "NO-DRAWING NOT CONFIRMED" in line:
+                    why = line.strip()
             log("INFRASTRUCTURE: %s" % why)
             manifest.update(status="infra_error", error="infrastructure: " + str(why)[:400],
                             rc=res["rc"], match_count=0, categories={},
                             elapsed_sec=round(time.time() - t_start, 2))
+            if problem or res["rc"] == 8:
+                manifest["setup_failure"] = True     # the next playback would fail the same way
             _write_json(os.path.join(sess_dir, "manifest.json"), manifest)
             if res.get("fetched"):
                 shutil.rmtree(res["fetched"], ignore_errors=True)
@@ -974,11 +1018,13 @@ def _record_check(sess_dir, man, check, info=None):
         _patch_json(p, lambda o: put(o["session"]))
 
 
-def run_krec(session_id, slot, out_dir, timeout_s=None, *, launcher=None, src_dir=DEFAULT_SRC_DIR,
+def run_krec(session_id, slot, out_dir, timeout_s=None, *, draw=None, launcher=None, src_dir=DEFAULT_SRC_DIR,
              krec_path=None, cf_table=None, attempt=1, klass=DEFAULT_CLASS, source=None, keep_krec=True,
              keep_tape=False, cf_retry=False, cf_first="hint", cf_force=None, cf_force_note=None,
              should_stop=None, isolate=False):
     """See the module docstring. timeout_s=None uses timeout_for_frames(tape frames).
+
+    draw: whether the emulator draws (None: the configured default); ignored with a launcher.
 
     source: {"path"} or {"host", "user", "path"[, "sha256", "file", "cut"]}; a remote krec is fetched
     into a work folder of the session and deleted when done, and the sha256 (when given) is checked.
@@ -1000,7 +1046,7 @@ def run_krec(session_id, slot, out_dir, timeout_s=None, *, launcher=None, src_di
     for fn in os.listdir(sess_dir):
         if fn.startswith(("work-", "fetch-")):
             shutil.rmtree(os.path.join(sess_dir, fn), ignore_errors=True)
-    launcher = launcher or SlotLauncher(klass=klass)
+    launcher = launcher or SlotLauncher(klass=klass, draw=DEFAULT_DRAW if draw is None else draw)
     krec_name = (source or {}).get("file")
     source_info = {k: v for k, v in (source or {}).items() if k in ("host", "user", "path")}
     src_work = None
@@ -1157,10 +1203,36 @@ def run_krec(session_id, slot, out_dir, timeout_s=None, *, launcher=None, src_di
                 shutil.rmtree(os.path.join(sess_dir, fn), ignore_errors=True)
 
 
+def stale_dlls(host, user, tools_root):
+    """Warnings for DLLs under tools_root (on host, or here) that are missing or built from other
+    sources than the ones now there."""
+    out = []
+    for folder, dll, sources in DLLS:
+        d = "%s/%s" % (tools_root, folder)
+        script = ('cd "%s" && [ -f build/%s ] && [ "$(cat %s | sha256sum)" = "$(cat build/%s.sources 2>/dev/null)" ]'
+                  ' || echo stale' % (d, dll, sources, dll))
+        r = shell(host, user, [script], 120)
+        if r.returncode or r.stdout.strip():
+            out.append("%s%s/build/%s is missing or older than its sources; rebuild it: make -C %s dll" % (
+                host + ":" if host else "", d, dll, d))
+    return out
+
+
+def dll_problems(host=HOST, user=REMOTE_USER, remote_root=REMOTE_ROOT):
+    """stale_dlls() for the DLLs a playback would use."""
+    return stale_dlls(host, user, "%s/src" % remote_root if host else REPO)
+
+
+def warn_stale_dlls(host, user, tools_root):
+    for w in stale_dlls(host, user, tools_root):
+        print("WARNING: " + w, file=sys.stderr)
+
+
 def sync_tools(host=HOST, user=REMOTE_USER, remote_root=REMOTE_ROOT):
     """Copy pj64kve, rmgr-resim and pj64k-archive to the other machine's source tree (build dirs kept).
-    Nothing to do when playing on this machine (host empty)."""
+    Nothing is copied when playing on this machine (host empty). Either way, warns about stale DLLs."""
     if not host:
+        warn_stale_dlls("", user, REPO)
         return
     r = shell(host, user, ["mkdir", "-p", "%s/src" % remote_root], 120)
     if r.returncode:
@@ -1173,6 +1245,7 @@ def sync_tools(host=HOST, user=REMOTE_USER, remote_root=REMOTE_ROOT):
                            capture_output=True, text=True, timeout=600)
         if r.returncode:
             raise RuntimeError("rsync %s failed: %s" % (sub, r.stderr or r.stdout))
+    warn_stale_dlls(host, user, "%s/src" % remote_root)
 
 
 def main(argv=None):
@@ -1189,13 +1262,17 @@ def main(argv=None):
     ap.add_argument("--cf", type=int, choices=range(1, 7), help="play at this counter factor")
     ap.add_argument("--cf-from", default=DEFAULT_CF_STATE, help="JSON-lines table of known counter factors")
     ap.add_argument("--class", dest="klass", default=DEFAULT_CLASS, help="job class for the lease tool")
-    ap.add_argument("--sync", action="store_true", help="with [runner] host: copy the tools there first")
+    ap.add_argument("--sync", action="store_true",
+                    help="with [runner] host: copy the tools there first; warns about stale DLLs")
+    ap.add_argument("--draw", action=argparse.BooleanOptionalAction, default=None,
+                    help="let the emulator draw (watching, debugging); default: [runner] draw, else no")
     ap.add_argument("--list", help="sessions.json: take the krec's source from its entry")
     ap.add_argument("--no-keep-krec", action="store_true", help="do not copy the krec into the output")
     ap.add_argument("--keep-tape", action="store_true", help="copy the tape into the output")
     ap.add_argument("--cf-first", choices=("hint", "two"), default="hint")
     ap.add_argument("--cf-retry", action="store_true", help="replay once at the other counter factor when it looks wrong")
     a = ap.parse_args(argv)
+    print("config: %s" % localconfig.describe(), file=sys.stderr)
     source, session = None, a.krec
     if a.list:
         import run_batch
@@ -1219,7 +1296,7 @@ def main(argv=None):
     m = run_krec(session, a.slot, a.out, a.timeout, src_dir=a.src_dir,
                  cf_table=load_cf_table(a.cf_from), klass=a.klass, source=source,
                  keep_krec=not a.no_keep_krec, keep_tape=a.keep_tape, cf_retry=a.cf_retry,
-                 cf_first=a.cf_first, cf_force=a.cf, cf_force_note="--cf %d" % a.cf if a.cf else None)
+                 cf_first=a.cf_first, draw=a.draw, cf_force=a.cf, cf_force_note="--cf %d" % a.cf if a.cf else None)
     print(json.dumps(m, indent=1, ensure_ascii=False))
     return 0 if m["status"] == "completed" else 2
 

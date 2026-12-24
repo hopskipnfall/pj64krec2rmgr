@@ -35,8 +35,10 @@ A krec holds only the controller inputs of a session. To recover what happened, 
 plays the krec again in the emulator it was recorded with, Project64KVE, under Wine:
 
 * a stand-in `kailleraclient.dll` feeds the recorded inputs to the emulator;
-* a wrapper video plugin passes everything to the real Jabo plugin and copies the game's
-  memory out on every frame;
+* a wrapper video plugin sits in front of the real Jabo plugin and copies the game's
+  memory out on every frame. By default it does **not draw**: it leaves out the drawing calls
+  and reproduces the one thing they do to the emulated machine, so the files come out the
+  same for a fraction of the CPU;
 * a Python recorder turns those copies into one `.rmgr` file per match.
 
 It does not:
@@ -67,8 +69,9 @@ committed to this repository.
   `8bccbb95d1615dfeabf8f91f826140a65c5bdd2e5c2e07da9778e8d0500893d5`.
 * Your Japanese ROM in `.z64` byte order. The one used here has SHA-256
   `f69fb97addb8eabad5162b86e804749f9f5cd5928e573bd56d984d023063b05a`.
-* Per krec being played at once: about 2.5 CPU cores, and roughly 130 MB free in
-  `/dev/shm`.
+* Per krec being played at once: 0.25 to 0.35 of a CPU thread and 300 to 370 MiB of memory
+  for the emulator, about 70 MiB for the recorder, and roughly 130 MB free in `/dev/shm`.
+  With drawing on (`--draw`) the emulator needs from about 1.2 to 2.5 threads.
 
 On Ubuntu 24.04:
 
@@ -184,6 +187,17 @@ in the example file. The one most people want:
 
 `[runner] root` is where slots live (default `~/pj64krec2rmgr`; no spaces).
 
+### Drawing
+
+The emulator does not draw unless asked: `--draw` on `run_krec.py` or `run_batch.py`, or
+`draw = yes` under `[runner]`, for watching or debugging. The video plugin writes what it
+really did, `sidecar.json` records that (`render`), and a playback that was to run without
+drawing fails if the plugin does not confirm it, which also catches an old build of the DLL.
+
+After updating this repository, build both DLLs again. `run_batch.py` does not start, and
+`run_krec.py --sync` warns, when a DLL is missing or was built from other sources (with
+`[runner] host`, the DLLs on that machine are checked; they are never copied there).
+
 ## Converting one krec
 
 ```sh
@@ -234,7 +248,8 @@ out/
     manifest.json        how this run went (status, markers, timings)
     sidecar.json         how the files were made: emulator, plugins and ROM hashes, counter
                          factor and why, Wine version, host name, player names and the basis
-                         of each, every nickname seen in the recording
+                         of each, every nickname seen in the recording, whether it was drawn,
+                         hashes of both DLLs
     run.log, logs/       runner and emulator logs
 ```
 
@@ -289,8 +304,8 @@ These are optional and were built for one particular setup.
 * `[board]`: a shared-machine claims board. It expects a specific command-line interface;
   read the `Board` class in `pj64kve/run_batch.py` before using it.
 
-**Not verified:** the ssh route, the scheduler and the board have not been run from this
-repository's layout; their logic is covered only by tests with stand-ins.
+The ssh route with a scheduler has been used for real conversions. **Not verified:** ssh
+without a scheduler, and the board, are covered only by tests with stand-ins.
 
 ## Tests
 
@@ -347,30 +362,42 @@ Start with `out/<session>/run.log` and `logs/`. `manifest.json` has `status`, `r
 | 6 | Xvfb failed | `logs/xvfb.log` |
 | 7 | slot busy | another run holds `slots/slotN/.lock` |
 | 8 | slot not set up (`error` may say "fetch failed"; `run.log` has the reason) | DLLs built? run `setup_slot.sh` by hand (step 3) and read its message |
+| 8 | `NO-DRAWING NOT CONFIRMED` in `error` | the video plugin DLL is old: build it again |
 | 124 | the runner stopped an overdue job | as for 3 |
 | 130 / 143 | interrupted / terminated | |
 | 255 | copying or connecting failed | rsync installed; ssh settings |
 
-`run_batch.py` itself exits 0 (done or asked to stop), 3 (another batch holds the output
-folder), 4 (another batch or playback is already running), 5 (workers kept dying) or
-6 (gave up on some sessions after repeated infrastructure failures).
+`run_batch.py` itself exits:
+
+| Code | Meaning |
+|---|---|
+| 0 | nothing left to do, or stopped by Ctrl-C / SIGTERM |
+| 3 | another batch holds the output folder |
+| 4 | another batch or playback is already running |
+| 5 | workers kept dying |
+| 6 | gave up on some sessions after repeated infrastructure failures |
+| 7 | not started: a DLL is missing or older than its sources |
+| 8 | stopped: three playbacks in a row could not be set up (rc 8) |
+| 10 | stopped by a yield or release request with sessions left; run it again later |
+
+Both runners first say which config file they use, or `none`.
 
 `scan` excludes files with `this is an RMG-K krec` (see above), `other game`,
 `no values records` or `unreadable: ...`.
 
 ## What has been verified
 
-The conversion method was used with real krecs from the code this repository was taken from.
-For this repository's layout: the DLLs build, a template made with the commands above and a
-slot set up from it (without ever starting the emulator), the tests, and byte-identical
-tapes against the original code for a sample of real krecs. **No conversion has been played
-through the emulator from this repository yet.**
+Real krecs have been converted from this repository on Linux, driving the emulator on a
+second machine over ssh, and the output was byte-identical to that of the code this
+repository was taken from (apart from the random file id in the header). Without drawing,
+sessions at counter factor 1 and 2 gave the same decompressed data as with drawing. Also: the DLLs build, a slot can be set up as described, the
+tests, and byte-identical tapes against the original code for a sample of real krecs.
 
 ## Where the code comes from
 
 * The code was developed under `Tools/` in
   [hopskipnfall/RMG-K](https://github.com/hopskipnfall/RMG-K) and moved here, last at commit
-  `ca253cd3`, which is not published on GitHub.
+  `ca253cd3`, plus the no-drawing mode from `d393e9d4`; neither is published on GitHub.
 * That work branched from
   [Jay-Day/RMG-K commit 38d43e9cc801c46052a06b52946e9b156524e825](https://github.com/Jay-Day/RMG-K/commit/38d43e9cc801c46052a06b52946e9b156524e825)
   (2026-12-07).

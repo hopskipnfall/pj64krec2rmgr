@@ -30,6 +30,8 @@ would boot it instead of leaving the list for Start NetPlay.
 ## Environment knobs of run_playback.sh
 
 `PJ64KVE_AUTOSTART_WAIT` (seconds for the window and ROM list, default 90),
+`PJ64KVE_NORENDER=1` (do not draw, see
+`gfxwrap/gfxwrap.cpp`; the runner sets it, so screenshots need `--draw`),
 `PJ64KVE_LIMITER=on|off`, `PJ64KVE_SHOT_EVERY=N` (hold the game at every Nth
 frame and screenshot it; needs ImageMagick's `import`, as does a non-zero
 SHOT_INTERVAL), `PJ64KVE_AUTOSTART` (default 1), `RUN` (output subfolder).
