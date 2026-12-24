@@ -1,5 +1,6 @@
 """Tests for run_krec / run_batch with every external piece stubbed (no ssh, lease tool, board or emulator).
 Run: python3 -I pj64kve/test_runner.py"""
+import io
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -390,12 +392,15 @@ class RenderModeTests(unittest.TestCase):
         self.assertIn("plugin reported", log)
 
     def test_unconfirmed_no_drawing_fails_the_run(self):
-        for marker in (None, "mode=draw skipped=0 forwarded=90", "mode=norender skipped=89 forwarded=1",
-                       "mode=norender skipped=0 forwarded=0"):
+        for marker in (None, "mode=draw skipped=0 forwarded=90", "mode=norender skipped=89 forwarded=1"):
             man, sidecar, _log = self.convert(MarkerLauncher(False, marker))
             self.assertEqual(man["status"], "infra_error", marker)
             self.assertIn("no drawing was asked", man["error"])
             self.assertIsNone(sidecar)
+
+    def test_a_krec_that_ends_before_the_first_display_list_is_complete(self):
+        man = self.convert(MarkerLauncher(False, "mode=norender skipped=0 forwarded=0"))[0]
+        self.assertEqual((man["status"], man["match_count"]), ("completed", 0), man)
 
     def test_drawing_accepts_a_plugin_that_says_nothing_but_not_one_that_skips(self):
         for marker in (None, "mode=draw skipped=0 forwarded=90"):
@@ -423,6 +428,65 @@ class RenderModeTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 rb.Batch(["a"], d, 1, runner=runner, sleep=lambda s: None, draw=draw).run()
             self.assertEqual(("draw" in seen[0], seen[0].get("draw")), (want, draw))
+
+    def batch(self, manifests, sessions="abcdefgh"):
+        """Run a batch whose playbacks return these manifests in turn -> (batch, result)."""
+        todo = list(manifests)
+
+        def runner(sid, slot, out, timeout_s, **kw):
+            kind = todo.pop(0) if todo else "ok"
+            man = {"session": sid, "status": "completed", "match_count": 0, "categories": {}}
+            if kind == "setup":
+                man.update(status="infra_error", error="infrastructure: stale", setup_failure=True)
+            if kind == "yield":
+                man["yield_rc"] = 10
+            return man
+        self.d = tempfile.mkdtemp(prefix="batch-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        b = rb.Batch(list(sessions), self.d, 1, runner=runner, sleep=lambda s: None)
+        return b, b.run()
+
+    def test_three_setup_failures_in_a_row_stop_the_batch(self):
+        _b, res = self.batch(["setup"] * 3)
+        self.assertEqual((res["setup_failed"], res["yielded"], res["remaining"]), (True, False, 8))
+        _b, res = self.batch(["setup", "setup", "ok", "setup", "setup"])
+        self.assertEqual((res["setup_failed"], res["remaining"]), (False, 0))
+
+    def main(self, result, problems=()):
+        with tempfile.TemporaryDirectory() as d:
+            sessions = os.path.join(d, "s.txt")
+            with open(sessions, "w") as f:
+                f.write("a\n")
+            with mock.patch.object(rb, "Batch") as B, mock.patch.object(rb.rk, "sync_tools"), \
+                    mock.patch.object(rb.rk, "dll_problems", return_value=list(problems)), \
+                    mock.patch.object(rb, "other_runs", return_value=[]), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                B.return_value.run.return_value = result
+                rc = rb.main(["--sessions", sessions, "--out", os.path.join(d, "o"), "--slots", "1"])
+            return rc, err.getvalue(), B
+
+    def test_exit_codes_tell_stopped_from_finished(self):
+        done = {"remaining": 0, "stopped": None, "gave_up": [], "yielded": False, "setup_failed": False}
+        rc, err, B = self.main(done)
+        self.assertEqual(rc, 0)
+        self.assertIn("run_batch: config: ", err)
+        self.assertTrue(any("config: " in c.args[0] for c in B.return_value.log.call_args_list))
+        rc, err, B = self.main(dict(done, remaining=3, stopped="yield requested", yielded=True))
+        self.assertEqual(rc, 10)
+        self.assertIn("STOPPED, not finished", err.strip().splitlines()[-1])
+        self.assertIn("3 sessions remain", B.return_value.log.call_args_list[-1].args[0])
+        self.assertEqual(self.main(dict(done, remaining=3, stopped="3 playbacks", setup_failed=True))[0], 8)
+
+    def test_a_stale_dll_stops_a_batch_before_it_starts(self):
+        rc, err, B = self.main({}, problems=["x.dll is missing"])
+        self.assertEqual(rc, 7)
+        self.assertIn("x.dll is missing", err)
+        B.assert_not_called()
+
+    def test_a_yield_is_recorded_as_one(self):
+        _b, res = self.batch(["ok", "yield"])
+        self.assertEqual((res["yielded"], res["remaining"]), (True, 6))
 
     def test_config_values(self):
         probe = ("import sys; sys.path.insert(0, %r); sys.path.insert(0, %r); import run_krec as k; "
@@ -464,7 +528,7 @@ class RenderModeTests(unittest.TestCase):
 class PlaybackGateTests(unittest.TestCase):
     """run_playback.sh with stand-ins for Wine and Xvfb: no drawing needs the plugin's confirmation."""
 
-    def play(self, marker):
+    def play(self, marker, then=""):
         with tempfile.TemporaryDirectory() as d:
             slot, bin_ = os.path.join(d, "slot"), os.path.join(d, "bin")
             os.makedirs(bin_)
@@ -478,7 +542,7 @@ class PlaybackGateTests(unittest.TestCase):
                     "wine": 'o=$(dirname "$PJ64KVE_TAPE")\n' + (
                         'echo "%s" > "$o/rmgr/RENDER_MODE"\n' % marker if marker else "")
                     + 'echo "PJ64KVEWrap: RDRAM attached" > "$o/rmgr/recorder.log"\n'
-                    + ('sleep 1; : > "$o/rmgr/RECORDER_DONE"; : > "$o/PJ64KVE_DONE"\n' if marker else "")
+                    + then + ('sleep 1; : > "$o/rmgr/RECORDER_DONE"; : > "$o/PJ64KVE_DONE"\n' if marker else "")
                     + "exec sleep 60\n"}
             for name, body in fake.items():
                 with open(os.path.join(bin_, name), "w") as f:
@@ -496,6 +560,15 @@ class PlaybackGateTests(unittest.TestCase):
         self.assertIn("NO-DRAWING NOT CONFIRMED", r.stdout)
 
     @unittest.skipUnless(os.path.isdir("/dev/shm"), "no /dev/shm")
+    @unittest.skipUnless(os.path.isdir("/dev/shm"), "no /dev/shm")
+    def test_the_mode_is_not_checked_again_once_confirmed(self):
+        # stress: the marker is emptied and rewritten thousands of times while the script polls
+        r = self.play("mode=norender skipped=1 forwarded=0",
+                      then='sleep 1; end=$(($(date +%s) + 4)); while [ $(date +%s) -lt $end ]; do '
+                           ': > "$o/rmgr/RENDER_MODE"; echo "mode=norender skipped=2 forwarded=0" > "$o/rmgr/RENDER_MODE"; '
+                           'done\n')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_a_confirming_plugin_plays_on(self):
         r = self.play("mode=norender skipped=1 forwarded=0")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

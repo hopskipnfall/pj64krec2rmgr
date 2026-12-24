@@ -9,6 +9,7 @@ DIR/capture.log and DIR/RECORDER_DONE (or RECORDER_ERROR with the reason). Exit 
 Ring layout: gfxwrap/ring.h.
 """
 import argparse
+import hashlib
 import json
 import mmap
 import os
@@ -208,7 +209,19 @@ class RingStalled(Exception):
     pass
 
 
-def consume(ring, cap, idle_sleep=0.001, idle_timeout=None, parent_pid=None):
+def trace_slot(out, ring, i, every):
+    """Test only (PJ64KVE_TRACE=N): one line per frame the emulator published, with a hash of all
+    of RDRAM on every Nth, to compare two playbacks that may record no match."""
+    seq, stub_frame, finished, _ = ring.slot_header(i)
+    m = ring.mem(i)
+    line = "%d\t%d\t%d\t%d\t%08x" % (seq, stub_frame, finished, m.r8(ssb.CURRENT_SCREEN), m.r32(ssb.RNG_SEED))
+    if seq % every == 0:
+        o = ring.slot_off(i) + 4096
+        line += "\t" + hashlib.sha256(ring.view[o:o + RING_RDRAM]).hexdigest()
+    out.write(line + "\n")
+
+
+def consume(ring, cap, idle_sleep=0.001, idle_timeout=None, parent_pid=None, trace=None):
     """Drain the ring until the plugin closes it. Returns True when the tape finished.
 
     Raises RingStalled when the parent process (the runner) is gone, or when no new frame
@@ -225,6 +238,8 @@ def consume(ring, cap, idle_sleep=0.001, idle_timeout=None, parent_pid=None):
                 raise RuntimeError("ring slot %d has sequence %d" % (cons, seq))
             if finished:
                 saw_finished = True
+            if trace:
+                trace_slot(trace[0], ring, cons, trace[1])
             # the tape's end slot is still a real VI frame: like rewind_export, run the recorder on
             # it, then finalize at end of stream
             # feed the recorder up to and including the first slot at the tape's last frame index;
@@ -279,7 +294,15 @@ def main(argv=None):
         log("ring %s created: %d slots; tape cf=%d epoch=%d cheats=%d names=%s" % (
             args.ring, ring.n, tape.cf, tape.epoch, len(tape.cheats), [n.hex() for n in tape.names]))
         cap = Capture(tape, args.out, args.name, log)
-        saw_finished = consume(ring, cap, idle_timeout=args.idle_timeout, parent_pid=os.getppid())
+        trace, every = None, int(os.environ.get("PJ64KVE_TRACE") or 0)
+        if every > 0:       # beside the run's other logs, which the runner keeps
+            trace = (open(os.path.join(os.path.dirname(os.path.abspath(args.out)), "trace.tsv"), "w"), every)
+        try:
+            saw_finished = consume(ring, cap, idle_timeout=args.idle_timeout, parent_pid=os.getppid(),
+                                   trace=trace)
+        finally:
+            if trace:
+                trace[0].close()
         aborted = ring.get(OFF_ABORTED)
         cap.finish()
         with open(os.path.join(args.out, "cheat_check.json"), "w") as f:

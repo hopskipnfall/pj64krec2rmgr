@@ -194,8 +194,8 @@ The emulator does not draw unless asked: `--draw` on `run_krec.py` or `run_batch
 really did, `sidecar.json` records that (`render`), and a playback that was to run without
 drawing fails if the plugin does not confirm it, which also catches an old build of the DLL.
 
-After updating this repository, build both DLLs again. `run_krec.py --sync` and
-`run_batch.py` warn when a DLL is missing or was built from other sources (with
+After updating this repository, build both DLLs again. `run_batch.py` does not start, and
+`run_krec.py --sync` warns, when a DLL is missing or was built from other sources (with
 `[runner] host`, the DLLs on that machine are checked; they are never copied there).
 
 ## Converting one krec
@@ -367,9 +367,20 @@ Start with `out/<session>/run.log` and `logs/`. `manifest.json` has `status`, `r
 | 130 / 143 | interrupted / terminated | |
 | 255 | copying or connecting failed | rsync installed; ssh settings |
 
-`run_batch.py` itself exits 0 (done or asked to stop), 3 (another batch holds the output
-folder), 4 (another batch or playback is already running), 5 (workers kept dying) or
-6 (gave up on some sessions after repeated infrastructure failures).
+`run_batch.py` itself exits:
+
+| Code | Meaning |
+|---|---|
+| 0 | nothing left to do, or stopped by Ctrl-C / SIGTERM |
+| 3 | another batch holds the output folder |
+| 4 | another batch or playback is already running |
+| 5 | workers kept dying |
+| 6 | gave up on some sessions after repeated infrastructure failures |
+| 7 | not started: a DLL is missing or older than its sources |
+| 8 | stopped: three playbacks in a row could not be set up (rc 8) |
+| 10 | stopped by a yield or release request with sessions left; run it again later |
+
+Both runners first say which config file they use, or `none`.
 
 `scan` excludes files with `this is an RMG-K krec` (see above), `other game`,
 `no values records` or `unreadable: ...`.

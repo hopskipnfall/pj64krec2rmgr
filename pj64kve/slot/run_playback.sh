@@ -87,7 +87,7 @@ cd "$SLOT/emu/Project64KVE" || { RC=8; exit 8; }
 wine Project64KVE_laa.exe 9>&- >"$OUT/wine.log" 2>&1 &
 WP=$!
 T0=$(date +%s); echo "$T0" > "$OUT/t0"
-next=0; chk=0
+next=0; chk=0; confirmed=0
 shot() { import -window root -crop 640x540+322+300 -quality ${2:-60} "$1" 2>/dev/null; }
 while :; do
     now=$(date +%s); t=$(( now - T0 ))
@@ -101,12 +101,17 @@ while :; do
         shot "$OUT/frames/$(basename "$g").png" 95
         touch "$g.done"
     done
-    # not drawing was asked for: stop at once unless the plugin says it is doing that (a stale DLL draws)
-    if [ $REC = 1 ] && [ "${PJ64KVE_NORENDER:-0}" = 1 ] && grep -q "RDRAM attached" "$OUT/rmgr/recorder.log" 2>/dev/null \
-            && ! grep -q "^mode=norender " "$OUT/rmgr/RENDER_MODE" 2>/dev/null; then
-        echo "NO-DRAWING NOT CONFIRMED by the video plugin: rebuild PJ64KVEWrap.dll (make -C pj64kve/gfxwrap dll)" \
-            | tee "$OUT/rmgr/RECORDER_ERROR"
-        RC=8; break
+    # not drawing was asked for: stop at once unless the plugin says it is doing that (a stale DLL draws).
+    # Checked once: the plugin has written its mode before it logs "RDRAM attached".
+    if [ $REC = 1 ] && [ "${PJ64KVE_NORENDER:-0}" = 1 ] && [ $confirmed = 0 ] \
+            && grep -q "RDRAM attached" "$OUT/rmgr/recorder.log" 2>/dev/null; then
+        if grep -q "^mode=norender " "$OUT/rmgr/RENDER_MODE" 2>/dev/null; then
+            confirmed=1
+        else
+            echo "NO-DRAWING NOT CONFIRMED by the video plugin: rebuild PJ64KVEWrap.dll (make -C pj64kve/gfxwrap dll)" \
+                | tee "$OUT/rmgr/RECORDER_ERROR"
+            RC=8; break
+        fi
     fi
     if [ $REC = 1 ] && [ -e "$OUT/rmgr/RECORDER_ERROR" ]; then RC=2; break; fi
     if [ $REC = 1 ] && ! kill -0 $CP 2>/dev/null && [ ! -e "$OUT/rmgr/RECORDER_DONE" ]; then

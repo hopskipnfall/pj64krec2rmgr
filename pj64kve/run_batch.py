@@ -44,6 +44,7 @@ import run_krec as rk  # noqa: E402
 BOARD_BIN = localconfig.get_path("board", "command")          # "" = no board
 CORES_PER_WORKER = 3
 PRIORITY_OWNER = localconfig.get("board", "priority_owner")
+SETUP_FAILURE_LIMIT = 3       # playbacks in a row that could not be set up (rc 8) stop the batch
 PRIORITY_WORKERS = int(localconfig.get("board", "priority_workers", "3"))   # cap while that owner is active
 HOST_DESC = rk.HOST or "this machine"
 DISK_REMIND_S = 1800
@@ -452,6 +453,8 @@ class Batch:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.stop_reason = None
+        self.yielded = False                 # stopped by a yield or release request
+        self.setup_failures, self.setup_failed = 0, False
         self.queue = []
         self.active = 0
         self.infra_count = {}
@@ -479,14 +482,14 @@ class Batch:
         if self.board is not None:
             try:
                 if self.board.release_requested():
-                    self.request_stop("release request for %s" % HOST_DESC)
+                    self.request_stop("release request for %s" % HOST_DESC, yielded=True)
             except Exception as e:  # noqa: BLE001
                 self.log("release check failed: %s" % e)
         return self.stop.is_set()
 
-    def request_stop(self, why):
+    def request_stop(self, why, yielded=False):
         if not self.stop.is_set():
-            self.stop_reason = why
+            self.stop_reason, self.yielded = why, yielded
             self.log("stopping (no new krecs): " + why)
             self.stop.set()
 
@@ -581,10 +584,20 @@ class Batch:
             rec["cf_check"] = man["cf_check"]
         if man.get("status") in ("error", "infra_error"):
             rec["error"] = (man.get("error") or man.get("abnormal_detail") or "")[:500]
+        if man.get("setup_failure"):
+            rec["setup_failure"] = True
         self.append_state(rec)
         self.log("%s: %s %s %s" % (sid, rec["status"], rec["match_count"], rec["categories"]))
+        with self.lock:
+            self.setup_failures = self.setup_failures + 1 if man.get("setup_failure") else 0
+            give_up = self.setup_failures >= SETUP_FAILURE_LIMIT and not self.stop.is_set()
+            if give_up:
+                self.setup_failed = True
+        if give_up:
+            self.request_stop("%d playbacks in a row could not be set up; the last: %s" % (
+                SETUP_FAILURE_LIMIT, rec.get("error")))
         if man.get("yield_rc") == 10:
-            self.request_stop("yield requested on the lease of %s" % sid)
+            self.request_stop("yield requested on the lease of %s" % sid, yielded=True)
         return rec
 
     def allowed_workers(self):
@@ -742,6 +755,8 @@ class Batch:
                     self.log("%s: infrastructure failed %d times; given up on (reported at the end)" % (sid, n))
                 elif not self.stop.is_set():
                     wait = min(self.infra_backoff_s * (2 ** (n - 1)), 3600)
+                    if rec.get("setup_failure"):
+                        wait = min(wait, 10)        # waiting does not repair a setup: find out soon
                     self.log("%s: infrastructure error; retrying in %ds" % (sid, wait))
                     self._interruptible_sleep(wait)
                     with self.lock:
@@ -851,6 +866,7 @@ class Batch:
             self.log("GAVE UP on %d sessions after %d infrastructure failures each: %s" % (
                 len(self.dropped), self.infra_max, " ".join(sorted(self.dropped))))
         return {"remaining": len(self.queue), "stopped": self.stop_reason,
+                "yielded": self.yielded, "setup_failed": self.setup_failed,
                 "gave_up": sorted(self.dropped), "gave_up_count": len(self.dropped)}
 
 
@@ -891,8 +907,13 @@ def main(argv=None):
     if busy:
         print("run_batch: not starting, nothing was synced:\n  " + "\n  ".join(busy), file=sys.stderr)
         return 4
+    print("run_batch: config: %s" % localconfig.describe(), file=sys.stderr)
     if not a.no_sync:
         rk.sync_tools()
+    problems = rk.dll_problems()
+    if problems:
+        print("run_batch: not starting:\n  " + "\n  ".join(problems), file=sys.stderr)
+        return 7
     ids, sources = load_entries(a.sessions)
     b = Batch(ids, out, a.slots, board=Board() if BOARD_BIN and not a.no_board else None,
               retry_errors=a.retry_errors, src_dir=a.src_dir, cf_table=rk.load_cf_table(a.cf_from),
@@ -900,6 +921,7 @@ def main(argv=None):
               cf_retry=not a.no_cf_retry, cf_first=a.cf_first, min_free_bytes=int(a.min_free_gb * 1e9),
               reachable=host_reachable if rk.HOST and not a.no_board else None,
               isolate=True, draw=a.draw)
+    b.log("config: %s" % localconfig.describe())
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda s, f: b.request_stop("signal %d" % s))
     try:
@@ -911,11 +933,19 @@ def main(argv=None):
         print("run_batch: %s" % e, file=sys.stderr)
         return 5
     print(json.dumps(res))
+    code, last = 0, None
     if res.get("gave_up"):
-        print("run_batch: gave up on %d sessions after repeated infrastructure failures: %s" % (
-            len(res["gave_up"]), " ".join(res["gave_up"])), file=sys.stderr)
-        return 6
-    return 0
+        code, last = 6, "gave up on %d sessions after repeated infrastructure failures: %s" % (
+            len(res["gave_up"]), " ".join(res["gave_up"]))
+    if res.get("yielded") is True and res.get("remaining"):
+        code, last = 10, ("STOPPED, not finished: %s; %d sessions remain, run the same command again later"
+                          % (res.get("stopped"), res["remaining"]))
+    if res.get("setup_failed") is True:
+        code, last = 8, "STOPPED, not finished: %s" % res.get("stopped")
+    if last:
+        b.log("%s (exit %d)" % (last, code))
+        print("run_batch: %s (exit %d)" % (last, code), file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

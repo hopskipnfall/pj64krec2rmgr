@@ -24,6 +24,7 @@
 #include <string>
 #include <thread>
 
+#include "atomicfile.h"
 #include "ring.h"
 
 #define EXPORT extern "C" __declspec(dllexport)
@@ -135,6 +136,18 @@ void SkipDisplayList()
 // Display lists handled each way, for RENDER_MODE.
 std::atomic<uint32_t> g_Skipped{0}, g_Forwarded{0};
 
+// Test only (PJ64KVE_PROBE=1, drawing): does Jabo raise the DP interrupt for every list, as
+// SkipDisplayList assumes? Counts go to recorder.log when the ring closes.
+bool g_Probe = false;
+bool g_SawDpCall = false;               // CheckInterrupts was called with the DP bit set
+uint32_t g_NoDpCall = 0, g_DpClearAfter = 0, g_DpSetBefore = 0;
+
+void ProbeCheckInterrupts()
+{
+    if (*g_MiIntr & 0x20) g_SawDpCall = true;
+    g_CheckInterrupts();
+}
+
 bool Skipping() { return g_NoRender && g_MiIntr && g_CheckInterrupts; }
 
 // ---------------------------------------------------------------- stub access
@@ -179,9 +192,11 @@ void Log(const std::string& line)
 void WriteRenderMode()
 {
     if (g_OutDir.empty()) return;
-    std::ofstream f(std::filesystem::path(g_OutDir) / "RENDER_MODE", std::ios::trunc | std::ios::binary);
-    f << "mode=" << (Skipping() ? "norender" : "draw") << " skipped=" << g_Skipped.load()
-      << " forwarded=" << g_Forwarded.load() << "\n";
+    const std::string text = std::string("mode=") + (Skipping() ? "norender" : "draw") +
+                             " skipped=" + std::to_string(g_Skipped.load()) +
+                             " forwarded=" + std::to_string(g_Forwarded.load()) + "\n";
+    if (!WriteFileAtomically(std::filesystem::path(g_OutDir) / "RENDER_MODE", text))
+        Log("[ERROR] cannot write RENDER_MODE");
 }
 
 bool OpenRing(const char* path)
@@ -212,6 +227,10 @@ void CloseRingLocked(bool aborted)
     if (!g_Ring || g_Closed) return;
     g_Closed = true;
     WriteRenderMode();                  // before the consumer can see `closed` and finish
+    if (g_Probe && !Skipping())
+        Log("dp probe: lists=" + std::to_string(g_Forwarded.load()) + " without_interrupt_call=" +
+            std::to_string(g_NoDpCall) + " dp_clear_on_return=" + std::to_string(g_DpClearAfter) +
+            " dp_already_set_before=" + std::to_string(g_DpSetBefore));
     *U32(RING_OFF_ABORTED) = aborted ? 1 : 0;
     MemoryBarrier();
     *U32(RING_OFF_CLOSED) = 1;
@@ -336,6 +355,7 @@ void InitFromEnvironment()
     }
     if (const char* r = std::getenv("PJ64KVE_RING"); r && *r) OpenRing(r);
     if (const char* n = std::getenv("PJ64KVE_NORENDER"); n && !std::strcmp(n, "1")) g_NoRender = true;
+    if (const char* p = std::getenv("PJ64KVE_PROBE"); p && !std::strcmp(p, "1")) g_Probe = true;
 }
 } // namespace
 
@@ -399,6 +419,7 @@ EXPORT BOOL CALL InitiateGFX(GFX_INFO info)
     LoadJabo();
     if (!g_Jabo) Log("[ERROR] cannot load the forward target " + g_ForwardName);
     auto f = Fwd<BOOL(CALL*)(GFX_INFO)>("InitiateGFX");
+    if (g_Probe && g_CheckInterrupts) info.CheckInterrupts = ProbeCheckInterrupts;
     return f ? f(info) : FALSE;
 }
 EXPORT void CALL MoveScreen(int x, int y)
@@ -409,7 +430,14 @@ EXPORT void CALL ProcessDList(void)
 {
     if (Skipping()) { g_Skipped++; SkipDisplayList(); return; }
     g_Forwarded++;
-    if (auto f = Fwd<void(CALL*)()>("ProcessDList")) f();
+    auto f = Fwd<void(CALL*)()>("ProcessDList");
+    if (!f) return;
+    if (!g_Probe || !g_MiIntr) { f(); return; }
+    if (*g_MiIntr & 0x20) g_DpSetBefore++;
+    g_SawDpCall = false;
+    f();
+    if (!g_SawDpCall) g_NoDpCall++;
+    if (!(*g_MiIntr & 0x20)) g_DpClearAfter++;
 }
 EXPORT void CALL ProcessRDPList(void)
 {

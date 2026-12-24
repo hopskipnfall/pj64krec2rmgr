@@ -17,6 +17,12 @@ def path():
     return os.environ.get(ENV) or DEFAULT_PATH
 
 
+def describe():
+    """The config file in use, or "none" with where one was looked for."""
+    p = path()
+    return p if os.path.exists(p) else "none (no %s; every setting has its default)" % p
+
+
 def _load():
     cp = configparser.ConfigParser(interpolation=None)
     p = path()

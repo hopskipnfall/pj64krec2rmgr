@@ -61,7 +61,7 @@ DEFAULT_DRAW = localconfig.get_bool("runner", "draw", False)
 # the DLLs and what each is built from (the Makefiles record a hash of these beside the DLL)
 DLLS = (("pj64kve/stub", "kailleraclient.dll",
          "kailleraclient.c autostart.c autostart.h tape_play.c tape_play.h kailleraclient.def"),
-        ("pj64kve/gfxwrap", "PJ64KVEWrap.dll", "gfxwrap.cpp gfxwrap.def ring.h"))
+        ("pj64kve/gfxwrap", "PJ64KVEWrap.dll", "gfxwrap.cpp gfxwrap.def ring.h atomicfile.h"))
 PLAYBACK_FPS = 30.0            # game frames per wall second; 37-60 measured, 30 leaves room for a loaded machine
 TIMEOUT_FACTOR = 1.5
 TIMEOUT_EXTRA_S = 300
@@ -415,7 +415,8 @@ def render_problem(draw, reported):
         return "drawing was asked but the plugin did not draw" if reported and reported["mode"] != "draw" else None
     if reported is None:
         return "no drawing was asked and the video plugin did not say what it did (a stale PJ64KVEWrap.dll?)"
-    if reported["mode"] != "norender" or reported["forwarded"] or not reported["skipped"]:
+    # skipped=0 is fine: a krec can end before the game's first display list
+    if reported["mode"] != "norender" or reported["forwarded"]:
         return "no drawing was asked but the video plugin reported mode=%(mode)s skipped=%(skipped)d " \
                "forwarded=%(forwarded)d" % reported
     return None
@@ -778,6 +779,8 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
             manifest.update(status="infra_error", error="infrastructure: " + str(why)[:400],
                             rc=res["rc"], match_count=0, categories={},
                             elapsed_sec=round(time.time() - t_start, 2))
+            if problem or res["rc"] == 8:
+                manifest["setup_failure"] = True     # the next playback would fail the same way
             _write_json(os.path.join(sess_dir, "manifest.json"), manifest)
             if res.get("fetched"):
                 shutil.rmtree(res["fetched"], ignore_errors=True)
@@ -1215,6 +1218,11 @@ def stale_dlls(host, user, tools_root):
     return out
 
 
+def dll_problems(host=HOST, user=REMOTE_USER, remote_root=REMOTE_ROOT):
+    """stale_dlls() for the DLLs a playback would use."""
+    return stale_dlls(host, user, "%s/src" % remote_root if host else REPO)
+
+
 def warn_stale_dlls(host, user, tools_root):
     for w in stale_dlls(host, user, tools_root):
         print("WARNING: " + w, file=sys.stderr)
@@ -1264,6 +1272,7 @@ def main(argv=None):
     ap.add_argument("--cf-first", choices=("hint", "two"), default="hint")
     ap.add_argument("--cf-retry", action="store_true", help="replay once at the other counter factor when it looks wrong")
     a = ap.parse_args(argv)
+    print("config: %s" % localconfig.describe(), file=sys.stderr)
     source, session = None, a.krec
     if a.list:
         import run_batch
