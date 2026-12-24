@@ -104,6 +104,28 @@ class RunOneLockTests(unittest.TestCase):
         src = open(os.path.join(SLOT_SRC, "run_one.sh")).read()
         self.assertIn('"$@" 9>&- &', src)
 
+    def test_a_missing_lease_id_is_warned_about_only_when_a_lease_is_expected(self):
+        env = {k: "" for k in ("LEASE_BIN", "LEASE_ID", "PJ64KVE_EXPECT_LEASE")}
+        self.assertNotIn("WARNING", self.run_one(**env).stdout)
+        env["PJ64KVE_EXPECT_LEASE"] = "1"
+        self.assertIn("requests to yield the machine are IGNORED", self.run_one(**env).stdout)
+        env.update(LEASE_BIN="true", LEASE_ID="1")
+        self.assertNotIn("WARNING", self.run_one(**env).stdout)
+
+
+class RingNameTests(unittest.TestCase):
+    def test_slots_of_different_roots_get_different_rings(self):
+        with open(os.path.join(SLOT_SRC, "run_playback.sh"), encoding="utf-8") as f:
+            line = next(x for x in f if x.strip().startswith("RING=/dev/shm/"))
+
+        def ring(slot):
+            return subprocess.run(["bash", "-c", line.strip().split(";")[0] + '; echo "$RING"'], capture_output=True,
+                                  text=True, check=True, env=dict(os.environ, SLOT=slot)).stdout.strip()
+        a, b = ring("/srv/one/slots/slot1"), ring("/srv/two/slots/slot1")
+        self.assertNotEqual(a, b)
+        self.assertTrue(a.startswith("/dev/shm/pj64krec2rmgr-slot1-") and a.endswith(".ring"), a)
+        self.assertEqual(a, ring("/srv/one/slots/slot1"))
+
 
 if __name__ == "__main__":
     unittest.main()

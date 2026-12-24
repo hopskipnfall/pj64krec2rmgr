@@ -283,7 +283,9 @@ These are optional and were built for one particular setup.
   Build the DLLs there, under `<root>/src/pj64kve/`, and make the template there.
 * `[lease] command`: a prefix that runs the job through a scheduler. A scheduler that sets
   `LEASE_BIN` and `LEASE_ID` in the job's environment can ask a batch to stop by making
-  `$LEASE_BIN should-yield $LEASE_ID` exit 10.
+  `$LEASE_BIN should-yield $LEASE_ID` exit 10. If your scheduler uses other names, end the
+  prefix with a small script that sets these two and runs its arguments. Without them,
+  `run.log` carries a warning that such requests are ignored.
 * `[board]`: a shared-machine claims board. It expects a specific command-line interface;
   read the `Board` class in `pj64kve/run_batch.py` before using it.
 
@@ -368,7 +370,7 @@ through the emulator from this repository yet.**
 
 * The code was developed under `Tools/` in
   [hopskipnfall/RMG-K](https://github.com/hopskipnfall/RMG-K) and moved here, last at commit
-  `b6814901`, which is not published on GitHub.
+  `ca253cd3`, which is not published on GitHub.
 * That work branched from
   [Jay-Day/RMG-K commit 38d43e9cc801c46052a06b52946e9b156524e825](https://github.com/Jay-Day/RMG-K/commit/38d43e9cc801c46052a06b52946e9b156524e825)
   (2026-12-07).

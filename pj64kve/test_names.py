@@ -73,6 +73,15 @@ class NamesTests(unittest.TestCase):
         t = mk(2, 1, [V, chat("偽名＠待ち", "hi")])
         self.assertEqual(names.analyse(t)["basis"][:2], ["unknown", "unknown"])
 
+    def test_a_desync_notice_is_not_a_player(self):
+        t = mk(2, 1, [V, chat("Desynch Detected!", "Player is lagged: x"), tapemod.Drop(enc("甲"), 1)])
+        a = names.analyse(t)
+        self.assertEqual((a["names"][1], a["basis"][1]), (b"", "unknown"))
+        self.assertIn("Desynch Detected!", [n["nick"] for n in a["nicks"]])
+        # and it does not make the one real nick ambiguous
+        t = mk(2, 1, [V, chat("Desynch Detected!"), chat("テスト"), tapemod.Drop(enc("甲"), 1)])
+        self.assertEqual(names.analyse(t)["names"][1], enc("テスト"))
+
     def test_drop_is_slot_exact(self):
         t = mk(2, 1, [V, tapemod.Drop(enc("甲＠待ち"), 1), tapemod.Drop(enc("guest"), 2)])
         a = names.analyse(t)

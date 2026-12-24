@@ -14,6 +14,7 @@ WINDOW, WINDOW_ACTIVE = 10, 7   # a second is gameplay if 7 of the 10 seconds ar
 GAP = 10                    # gameplay seconds closer than this belong to one stretch
 MIN_STRETCH = 30            # shorter stretches are menus, not a match
 MARGIN = 10                 # seconds around a recorded match that count as its own
+OVERRUN = 60 * FPS          # a recorded length this far beyond the krec's estimate is a runaway match
 
 
 def active_seconds(rows, num_players):
@@ -61,7 +62,10 @@ def measure(rows, num_players, matches):
         if opened is None:
             continue
         go = m.get("go_idx") if m.get("go_idx") is not None else opened
-        end = go + max(m.get("frames") or 0, m.get("expected_frames") or 0)
+        length, expected = m.get("frames") or 0, m.get("expected_frames") or 0
+        if m.get("go_idx") is not None and expected and length - expected > OVERRUN:
+            length = expected       # a desynced match that runs on would hide the ones that never showed up
+        end = go + max(length, expected)
         covered.update(range(max(0, opened // FPS - MARGIN), end // FPS + MARGIN))
     pieces = []
     for a, b in found:

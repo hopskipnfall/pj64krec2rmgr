@@ -56,7 +56,8 @@ if [ "${PJ64KVE_RECORD:-1}" = 1 ] && [ -f "$SLOT/emu/Project64KVE/Plugin/PJ64KVE
     w=$OUT/rmgr; export PJ64KVE_OUT="Z:${w//\//\\}"      # a Windows path for the plugin
     n=$(basename "$TAPE"); export PJ64KVE_NAME=${n%.tape}
     # capture.py creates the shared ring the plugin fills, and writes the .rmgr files
-    RING=/dev/shm/pj64kve-$(basename "$SLOT").ring; rm -f "$RING"
+    # named after the whole slot path: two roots on one machine both have a "slot1"
+    RING=/dev/shm/pj64krec2rmgr-$(basename "$SLOT")-$(printf %s "$SLOT" | cksum | cut -d' ' -f1).ring; rm -f "$RING"
     export PJ64KVE_RING="Z:${RING//\//\\}"
     python3 -I "$(dirname "$(readlink -f "$0")")/../capture.py" --ring "$RING" --tape "$OUT/play.tape" \
         --out "$OUT/rmgr" --name "$PJ64KVE_NAME" 9>&- >"$OUT/capture.out" 2>&1 &
