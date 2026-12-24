@@ -176,6 +176,16 @@ def run_main(d, producer, extra=()):
                 except AssertionError:
                     pass
             threading.Event().wait(0.01)
+        publish = r.publish
+
+        def publish_when_there_is_room(*args):
+            # as the plugin does: never overwrite a slot the consumer has not released
+            for _ in range(1000):
+                if r.get(capture.OFF_PROD) - r.get(capture.OFF_CONS) < r.n:
+                    break
+                threading.Event().wait(0.01)
+            publish(*args)
+        r.publish = publish_when_there_is_room
         producer(r)
 
     th = threading.Thread(target=go)

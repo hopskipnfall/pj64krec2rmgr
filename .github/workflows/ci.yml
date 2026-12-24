@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-repo:
+    name: Nothing unfit to publish is tracked
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check_repo.py
+
+  python:
+    name: Python tests (${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      # No private krecs here, so those tests are skipped; -v prints why.
+      - name: Run every suite
+        run: |
+          failed=
+          for t in pj64k-archive/test_*.py pj64kve/test_*.py rmgr-resim/test_*.py scripts/test_*.py; do
+              echo "== $t"
+              python "$t" -v || failed="$failed $t"
+          done
+          if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
+
+  c-tape-reader:
+    name: C tape reader test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make -C pj64kve/stub test
+
+  dlls:
+    name: Build the DLLs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install MinGW
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-i686 g++-mingw-w64-i686
+      - run: make -C pj64kve/stub dll
+      - run: make -C pj64kve/gfxwrap dll
+
+  cpp-parity:
+    name: C++ recorder parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: hopskipnfall/RMG-K
+          ref: ffb63b62b3a2ced12ed6e7cfcd61e292e622abc5
+          path: rmg-k
+          sparse-checkout: Source/RMG-Core
+          persist-credentials: false
+      # A skipped comparison (sources or compiler missing, harness not building) must fail the job.
+      - name: Compare with the C++ recorder
+        env:
+          RMGR_CPP_SRC: ${{ github.workspace }}/rmg-k/Source/RMG-Core
+        run: |
+          set -o pipefail
+          python3 rmgr-resim/test_cpp_parity.py -v 2>&1 | tee parity.log
+          if grep -qi skipped parity.log || ! grep -qE '^Ran [1-9]' parity.log; then
+              echo "the C++ parity check did not run"; exit 1
+          fi
