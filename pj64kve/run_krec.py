@@ -19,6 +19,7 @@ outputs back and writes into out_dir/<session>/:
 """
 import argparse
 import datetime
+import errno
 import hashlib
 import json
 import os
@@ -29,6 +30,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,6 +38,7 @@ REPO = os.path.abspath(os.path.join(_HERE, ".."))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.join(_HERE, "..", "pj64k-archive"))
 import convert  # noqa: E402
+import coverage  # noqa: E402
 import localconfig  # noqa: E402
 import names as namesmod  # noqa: E402
 import players  # noqa: E402
@@ -418,90 +421,59 @@ def _match_entry(n, fname, res):
     }
 
 
-def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec_name, source_info,
-              cf_table, attempt, klass, cf_force=None, cf_source_note=None, keep_krec=True,
-              keep_tape=False, cf_first="hint", cut=False):
-    """One playback of one krec into out_dir/<session>/ (see run_krec). krec_path is a local file;
-    krec_name its original file name; source_info what goes into krec.json/sidecar.json about it."""
-    t_start = time.time()
-    sess_dir = os.path.join(out_dir, session_id)
-    os.makedirs(sess_dir, exist_ok=True)
-    for fn in os.listdir(sess_dir):
-        if fn.startswith(("work-", "fetch-")) and not fn.startswith(KEEP_PREFIXES):
-            shutil.rmtree(os.path.join(sess_dir, fn), ignore_errors=True)
-    log = Log(os.path.join(sess_dir, "run.log"))
-    log("=== %s slot %s attempt %d%s ===" % (session_id, slot, attempt,
-                                           "" if cf_force is None else " (forced cf%d)" % cf_force))
-    with open(krec_path, "rb") as f:
+def _load_tape(a):
+    """The session's tape, built from the krec the same way in both phases -> (data, raw_sha, cut info,
+    tape, names analysis); tape.names are the analysed ones."""
+    with open(a["krec_path"], "rb") as f:
         data = f.read()
     raw_sha, cut_info = sha256_bytes(data), None
-    if cut:
+    if a["cut"]:
         data, cut_info = convert.cut_krec(data)      # records of the wrong size and what follows are left out
-    manifest = {"session": session_id, "slot": slot, "attempt": attempt, "status": "error",
-                "converter_version": CONVERTER_VERSION}
-    work = tempfile.mkdtemp(prefix="work-", dir=sess_dir)
+    # tape: CF from the mupen archive when it has the session, else the tape's own hints
+    cf_force = a["cf_force"]
+    cf_arg = cf_force if cf_force is not None else a["cf_settled"]
+    policy_note = None
+    if cf_arg is None and a["cf_first"] == "two":
+        # a nick hint is right only about half the time for CF 1 (first batch: 5 of 13), so the
+        # first try is CF 2 unless the mupen archive settled it; the retry covers a wrong guess
+        hint_cf, hint_src = tapemod.choose_cf(data)
+        if hint_src.startswith("nick/chat hint") and hint_cf != 2:
+            cf_arg, policy_note = 2, "cf2 first, nick/chat hint ignored (%s)" % hint_src
+    tape = tapemod.build_tape(data, cf=cf_arg)
+    if policy_note:
+        tape.cf_source = policy_note
+    elif cf_force is not None:
+        tape.cf_source = a["cf_source_note"] or "forced cf%d" % cf_force
+    elif cf_arg is not None:
+        tape.cf_source = "mupen archive state.jsonl (empirical cf%d)" % cf_arg
+    an = namesmod.analyse(tape)
+    tape.names = list(an["names"])
+    return data, raw_sha, cut_info, tape, an
+
+
+def _phase_prepare(a):
+    """Build the tape and write the file to play -> what the runner needs while it waits (small)."""
+    _data, _raw_sha, _cut, tape, an = _load_tape(a)
+    stem = convert.output_name(tape.epoch, tape.cf, a["session_id"])
+    tape_path = os.path.join(a["work"], stem + ".tape")
+    ptape, dropped = play_tape(tape, all_drops=a["attempt"] >= 2)
+    tapemod.write_tape(ptape, tape_path)
+    return {"stem": stem, "tape_path": tape_path, "frames": tape_frames(tape), "cf": tape.cf,
+            "cf_source": tape.cf_source, "tape_sha": sha256_file(tape_path), "dropped": dropped,
+            "events": len(ptape.events),
+            "names_log": [[nm.decode("cp932", "replace"), b] for nm, b in zip(an["names"], an["basis"])]}
+
+
+def _phase_finish(a):
+    """Everything after the playback: verdicts, the output folder, krec.json, sidecar.json, manifest.json."""
+    data, raw_sha, cut_info, tape, an = _load_tape(a)
+    manifest, run, res = a["manifest"], a["run"], {"fetched": a["fetched"]}
+    session_id, slot, sess_dir, attempt = a["session_id"], a["slot"], a["sess_dir"], a["attempt"]
+    krec_path, krec_name, source_info = a["krec_path"], a["krec_name"], a["source_info"]
+    keep_krec, t_start = a["keep_krec"], a["t_start"]
+    frames, tape_sha, dropped, timeout_s = a["frames"], a["tape_sha"], a["dropped"], a["timeout_s"]
+    log = Log(os.path.join(sess_dir, "run.log"))
     try:
-        # tape: CF from the mupen archive when it has the session, else the tape's own hints
-        cf_arg = cf_force if cf_force is not None else (cf_table or {}).get(session_id)
-        policy_note = None
-        if cf_arg is None and cf_first == "two":
-            # a nick hint is right only about half the time for CF 1 (first batch: 5 of 13), so the
-            # first try is CF 2 unless the mupen archive settled it; the retry covers a wrong guess
-            hint_cf, hint_src = tapemod.choose_cf(data)
-            if hint_src.startswith("nick/chat hint") and hint_cf != 2:
-                cf_arg, policy_note = 2, "cf2 first, nick/chat hint ignored (%s)" % hint_src
-        tape = tapemod.build_tape(data, cf=cf_arg)
-        if policy_note:
-            tape.cf_source = policy_note
-        elif cf_force is not None:
-            tape.cf_source = cf_source_note or "forced cf%d" % cf_force
-        elif cf_arg is not None:
-            tape.cf_source = "mupen archive state.jsonl (empirical cf%d)" % cf_arg
-        an = namesmod.analyse(tape)
-        tape.names = list(an["names"])
-        frames = tape_frames(tape)
-        if timeout_s is None:
-            timeout_s = timeout_for_frames(frames)
-        stem = convert.output_name(tape.epoch, tape.cf, session_id)
-        tape_path = os.path.join(work, stem + ".tape")
-        ptape, dropped = play_tape(tape, all_drops=attempt >= 2)
-        tapemod.write_tape(ptape, tape_path)
-        manifest["trailing_drops_removed"] = dropped
-        tape_sha = sha256_file(tape_path)
-        if keep_tape:
-            shutil.copy2(tape_path, os.path.join(sess_dir, stem + ".tape"))
-        log("tape %s: %d frames, cf %d (%s), timeout %.0fs, sha256 %s" % (
-            stem, frames, tape.cf, tape.cf_source, timeout_s, tape_sha))
-        log("names: %s" % [(nm.decode("cp932", "replace"), b) for nm, b in zip(an["names"], an["basis"])])
-        manifest.update(stem=stem, frames=frames, cf=tape.cf, cf_source=tape.cf_source,
-                        timeout_s=round(timeout_s), tape_sha256=tape_sha)
-
-        launcher = launcher or SlotLauncher(klass=klass)
-        run_name = "%s-a%d" % (session_id, attempt)
-        t_play = time.time()
-        res = launcher.play(slot, tape_path, run_name, tape.cf, timeout_s, log, wall_limit=timeout_s + 900)
-        manifest["play_sec"] = round(time.time() - t_play, 1)
-        log("launcher rc=%s" % res["rc"])
-        for line in (res.get("text") or "").splitlines()[-40:]:
-            log("| " + line)
-        if res.get("infra") or res["rc"] in (7, 8, 255):
-            why = res.get("infra") or "run_one rc=%s" % res["rc"]
-            log("INFRASTRUCTURE: %s" % why)
-            manifest.update(status="infra_error", error="infrastructure: " + str(why)[:400],
-                            rc=res["rc"], match_count=0, categories={},
-                            elapsed_sec=round(time.time() - t_start, 2))
-            _write_json(os.path.join(sess_dir, "manifest.json"), manifest)
-            if res.get("fetched"):
-                shutil.rmtree(res["fetched"], ignore_errors=True)
-            return manifest
-        run = inspect_run(res.get("fetched"), res["rc"], frames)
-        manifest.update(rc=run["rc"], markers=run["markers"], recorder=run["recorder"],
-                        recorder_text=run["recorder_text"], yield_rc=run["yield_rc"],
-                        failed_reads=run["failed_reads"], abnormal=run["abnormal"],
-                        abnormal_detail=run["abnormal_detail"])
-        log("run: abnormal=%s %s recorder=%s %s" % (run["abnormal"], run["abnormal_detail"],
-                                                    run["recorder"], run["recorder_text"]))
-
         # output folder: drop earlier attempts' files, keep ours
         for fn in os.listdir(sess_dir):
             if fn.endswith(".rmgr"):
@@ -551,6 +523,10 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
                 cheat_check = json.load(open(os.path.join(res["fetched"], "rmgr", "cheat_check.json"), encoding="utf-8"))
             except (OSError, ValueError):
                 cheat_check = None
+        unplayed = coverage.measure(rows, tape.num_players, matches)
+        manifest["unplayed"] = unplayed
+        log("gameplay on the tape %ds, outside every recorded match %ds %s" % (
+            unplayed["gameplay_s"], unplayed["uncovered_s"], unplayed["uncovered"]))
         ok = (not run["abnormal"])
         no_matches = ok and not files
         if no_matches:
@@ -588,7 +564,8 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
                 "completion": "completed" if ok else "error", "no_matches": bool(no_matches),
                 "error": None if ok else run["abnormal_detail"],
                 "tape_frames": frames, "slot": slot, "attempt": attempt,
-                "cut": cut_info,
+                "cut": cut_info, "unplayed": unplayed,
+                "source_host": src_rec.get("host"), "source_sha256": raw_sha, "layout": src_rec.get("layout"),
             },
             "matches": matches,
         }
@@ -608,7 +585,7 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
             "save_file": slot_info.get("save_file"),
             "wrapper_stub_recorder_git": gi,
             "heuristic": {"sha256": verdict.heuristic_sha256(), "frozen": verdict.heuristic_is_frozen()},
-            "tape": {"sha256": tape_sha, "frames": frames, "events": len(ptape.events),
+            "tape": {"sha256": tape_sha, "frames": frames, "events": a["events"],
                      "trailing_drops_removed": dropped,
                      "epoch": tape.epoch, "players": tape.num_players, "local": tape.player},
             "failed_reads": run["failed_reads"],
@@ -628,21 +605,141 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
         _write_json(os.path.join(sess_dir, "sidecar.json"), sidecar)
         _write_json(os.path.join(sess_dir, "manifest.json"), manifest)
         log("done: %s, %d matches %s in %.0fs" % (manifest["status"], len(matches), cats, manifest["elapsed_sec"]))
+        return manifest
+    finally:
+        log.close()
+
+
+PHASES = {"prepare": _phase_prepare, "finish": _phase_finish}
+TAPE_BUILDS = threading.BoundedSemaphore(2)      # a parsed tape is a Python object per record: at most two at once
+
+
+class PhaseError(Exception):
+    """A phase subprocess raised; text is "Type: message" as an in-process run would report it."""
+
+    def __init__(self, text, trace=""):
+        super().__init__(text)
+        self.text, self.trace = text, trace
+
+
+class PhaseDied(Exception):
+    """A phase subprocess ended without an answer (killed for memory, a signal): infrastructure."""
+
+
+def _phase(name, args, isolate):
+    """Run a memory-heavy step, at most two at once. isolate: in a short-lived interpreter, so the
+    runner's own memory does not grow (a freed tape does not go back to the system)."""
+    with TAPE_BUILDS:
+        if not isolate:
+            return PHASES[name](args)
+        in_path, out_path = [os.path.join(args["work"], "%s.%s.json" % (name, k)) for k in ("in", "out")]
+        _write_json(in_path, args)
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), "--phase", name, in_path, out_path])
+        if r.returncode or not os.path.exists(out_path):
+            raise PhaseDied("the %s subprocess ended with status %s" % (name, r.returncode))
+        with open(out_path, encoding="utf-8") as f:
+            out = json.load(f)
+    if out.get("enospc"):
+        raise OSError(errno.ENOSPC, "No space left on device (%s)" % out["error"])
+    if "error" in out:
+        raise PhaseError(out["error"], out.get("trace", ""))
+    return out["result"]
+
+
+def _phase_main(name, in_path, out_path):
+    import traceback
+    try:
+        with open(in_path, encoding="utf-8") as f:
+            args = json.load(f)
+        out = {"result": PHASES[name](args)}
+    except Exception as e:  # noqa: BLE001
+        out = {"error": "%s: %s" % (type(e).__name__, e), "enospc": is_enospc(e), "trace": traceback.format_exc()}
+    _write_json(out_path, out)
+    return 0
+
+
+def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec_name, source_info,
+              cf_table, attempt, klass, cf_force=None, cf_source_note=None, keep_krec=True,
+              keep_tape=False, cf_first="hint", cut=False, isolate=False):
+    """One playback of one krec into out_dir/<session>/ (see run_krec). krec_path is a local file;
+    krec_name its original file name; source_info what goes into krec.json/sidecar.json about it."""
+    t_start = time.time()
+    sess_dir = os.path.join(out_dir, session_id)
+    os.makedirs(sess_dir, exist_ok=True)
+    for fn in os.listdir(sess_dir):
+        if fn.startswith(("work-", "fetch-")) and not fn.startswith(KEEP_PREFIXES):
+            shutil.rmtree(os.path.join(sess_dir, fn), ignore_errors=True)
+    log = Log(os.path.join(sess_dir, "run.log"))
+    log("=== %s slot %s attempt %d%s ===" % (session_id, slot, attempt,
+                                           "" if cf_force is None else " (forced cf%d)" % cf_force))
+    manifest = {"session": session_id, "slot": slot, "attempt": attempt, "status": "error",
+                "converter_version": CONVERTER_VERSION}
+    work = tempfile.mkdtemp(prefix="work-", dir=sess_dir)
+    try:
+        args = {"session_id": session_id, "krec_path": os.path.abspath(krec_path), "cut": bool(cut), "work": work,
+                "cf_force": cf_force, "cf_source_note": cf_source_note, "cf_first": cf_first,
+                "cf_settled": (cf_table or {}).get(session_id), "attempt": attempt}
+        pre = _phase("prepare", args, isolate)
+        stem, tape_path, frames, tape_sha = pre["stem"], pre["tape_path"], pre["frames"], pre["tape_sha"]
+        cf, dropped = pre["cf"], pre["dropped"]
+        if timeout_s is None:
+            timeout_s = timeout_for_frames(frames)
+        manifest["trailing_drops_removed"] = dropped
+        if keep_tape:
+            shutil.copy2(tape_path, os.path.join(sess_dir, stem + ".tape"))
+        log("tape %s: %d frames, cf %d (%s), timeout %.0fs, sha256 %s" % (
+            stem, frames, cf, pre["cf_source"], timeout_s, tape_sha))
+        log("names: %s" % [tuple(x) for x in pre["names_log"]])
+        manifest.update(stem=stem, frames=frames, cf=cf, cf_source=pre["cf_source"],
+                        timeout_s=round(timeout_s), tape_sha256=tape_sha)
+
+        launcher = launcher or SlotLauncher(klass=klass)
+        run_name = "%s-a%d" % (session_id, attempt)
+        t_play = time.time()
+        res = launcher.play(slot, tape_path, run_name, cf, timeout_s, log, wall_limit=timeout_s + 900)
+        manifest["play_sec"] = round(time.time() - t_play, 1)
+        log("launcher rc=%s" % res["rc"])
+        for line in (res.get("text") or "").splitlines()[-40:]:
+            log("| " + line)
+        if res.get("infra") or res["rc"] in (7, 8, 255):
+            why = res.get("infra") or "run_one rc=%s" % res["rc"]
+            log("INFRASTRUCTURE: %s" % why)
+            manifest.update(status="infra_error", error="infrastructure: " + str(why)[:400],
+                            rc=res["rc"], match_count=0, categories={},
+                            elapsed_sec=round(time.time() - t_start, 2))
+            _write_json(os.path.join(sess_dir, "manifest.json"), manifest)
+            if res.get("fetched"):
+                shutil.rmtree(res["fetched"], ignore_errors=True)
+            return manifest
+        run = inspect_run(res.get("fetched"), res["rc"], frames)
+        manifest.update(rc=run["rc"], markers=run["markers"], recorder=run["recorder"],
+                        recorder_text=run["recorder_text"], yield_rc=run["yield_rc"],
+                        failed_reads=run["failed_reads"], abnormal=run["abnormal"],
+                        abnormal_detail=run["abnormal_detail"])
+        log("run: abnormal=%s %s recorder=%s %s" % (run["abnormal"], run["abnormal_detail"],
+                                                    run["recorder"], run["recorder_text"]))
+
+        args.update(pre, manifest=manifest, run=run, fetched=res.get("fetched"), slot=slot, sess_dir=sess_dir,
+                    krec_name=krec_name, source_info=source_info, keep_krec=bool(keep_krec), t_start=t_start,
+                    timeout_s=timeout_s)
+        manifest = _phase("finish", args, isolate)
         if res.get("fetched"):
             shutil.rmtree(res["fetched"], ignore_errors=True)
         return manifest
     except Exception as e:  # noqa: BLE001
         import traceback
         full = is_enospc(e)
-        manifest.update(status="infra_error" if full else "error",
-                        error=("infrastructure: disk full: " if full else "") + "%s: %s" % (type(e).__name__, e),
+        died = isinstance(e, PhaseDied)
+        text = e.text if isinstance(e, PhaseError) else "%s: %s" % (type(e).__name__, e)
+        manifest.update(status="infra_error" if full or died else "error",
+                        error=("infrastructure: disk full: " if full else "infrastructure: " if died else "") + text,
                         elapsed_sec=round(time.time() - t_start, 2), match_count=0, categories={})
         try:
-            log("EXCEPTION " + traceback.format_exc())
+            log("EXCEPTION " + (getattr(e, "trace", "") or traceback.format_exc()))
             _write_json(os.path.join(sess_dir, "manifest.json"), manifest)
         except OSError:
             pass
-        if full:
+        if full or died:
             return manifest
         try:
             kj = {"session": {"name": session_id, "completion": "error", "error": manifest["error"],
@@ -676,6 +773,16 @@ CF_RULE_MIN_MATCHES = 2        # matches that ended normally and could be length
 CF_RULE_MIN_BAD = 2
 CF_RULE_FRACTION = 0.75
 CF_RULE_LENGTH_DIFF = 1000     # frames; good matches: median 31, 95th percentile 395, 99th 690
+# Too few matches. A wrong counter factor often desyncs so early that later matches, or all of them,
+# are never recorded, so the rules above have little or nothing to look at. coverage.measure finds the
+# gameplay on the tape (two or more ports changing their input) that no recorded match covers; fire when
+# it is CF_RULE_UNPLAYED_S seconds or more and CF_RULE_UNPLAYED_FRACTION of the session's gameplay.
+# Evidence (first batch, 390 completed sessions): of the 87 without a match, 58 have one player and the
+# 29 others at most 33 s of such gameplay, so none fires; of the 303 with matches 4 fire, 3 of which the
+# rules above or the wrong-CF history already had, one new. On three known wrong-CF playbacks with
+# missing matches it saw 225 of 225 s, 147 of 147 s and 157 of 278 s; at the right CF all 0.
+CF_RULE_UNPLAYED_S = 60
+CF_RULE_UNPLAYED_FRACTION = 0.25
 OTHER_CF = {1: 2, 2: 1}
 PENDING = "cf_retry_pending.json"
 
@@ -697,16 +804,28 @@ def wrong_cf_suspect(matches):
     return suspect, detail
 
 
-def cf_assess(matches, *, status="completed", settled=False, retry=True, cf=None):
+def unplayed_suspect(unplayed):
+    """(suspect, detail) from coverage.measure's result: matches that never showed up."""
+    u = unplayed or {}
+    got, total = u.get("uncovered_s", 0), u.get("gameplay_s", 0)
+    return (got >= CF_RULE_UNPLAYED_S and got >= CF_RULE_UNPLAYED_FRACTION * total,
+            "%ds of the tape's %ds of gameplay are outside every recorded match" % (got, total))
+
+
+def cf_assess(matches, *, status="completed", settled=False, retry=True, cf=None, unplayed=None):
     """The session's counter-factor check: {"state": "checked"|"not_checkable"|"replay", "why": ...,
     "suspect": bool}. "replay" means the rule fired; the caller changes it to "replayed" once done."""
     if settled:
         return {"state": "not_checkable", "why": "the mupen archive settled the counter factor", "suspect": False}
     if status != "completed":
         return {"state": "not_checkable", "why": "the first pass did not complete", "suspect": False}
-    if not matches:
-        return {"state": "not_checkable", "why": "no matches recorded", "suspect": False}
     suspect, detail = wrong_cf_suspect(matches)
+    if not suspect:
+        missing, why = unplayed_suspect(unplayed)
+        if missing:
+            suspect, detail = True, why
+    if not matches and not suspect:
+        return {"state": "not_checkable", "why": "no matches recorded", "suspect": False}
     if suspect:
         if not retry:
             return {"state": "not_checkable", "why": "looks wrong (%s) but the retry is off" % detail, "suspect": False}
@@ -819,7 +938,7 @@ def _record_check(sess_dir, man, check, info=None):
 def run_krec(session_id, slot, out_dir, timeout_s=None, *, launcher=None, src_dir=DEFAULT_SRC_DIR,
              krec_path=None, cf_table=None, attempt=1, klass=DEFAULT_CLASS, source=None, keep_krec=True,
              keep_tape=False, cf_retry=False, cf_first="hint", cf_force=None, cf_force_note=None,
-             should_stop=None):
+             should_stop=None, isolate=False):
     """See the module docstring. timeout_s=None uses timeout_for_frames(tape frames).
 
     source: {"path"} or {"host", "user", "path"[, "sha256", "file", "cut"]}; a remote krec is fetched
@@ -866,7 +985,7 @@ def run_krec(session_id, slot, out_dir, timeout_s=None, *, launcher=None, src_di
         raw_sha = sha256_file(krec_path)
         common = dict(launcher=launcher, krec_path=krec_path, krec_name=krec_name, source_info=source_info,
                       cf_table=cf_table, attempt=attempt, klass=klass, keep_krec=keep_krec, keep_tape=keep_tape,
-                      cf_first=cf_first, cut=bool((source or {}).get("cut")))
+                      cf_first=cf_first, cut=bool((source or {}).get("cut")), isolate=isolate)
         settled = bool((cf_table or {}).get(session_id))
         pending = None
         try:
@@ -907,7 +1026,8 @@ def run_krec(session_id, slot, out_dir, timeout_s=None, *, launcher=None, src_di
             if man.get("status") == "completed":
                 with open(os.path.join(sess_dir, "krec.json"), encoding="utf-8") as f:
                     matches = json.load(f)["matches"]
-            check = cf_assess(matches, status=man.get("status"), settled=settled, retry=cf_retry, cf=man.get("cf"))
+            check = cf_assess(matches, status=man.get("status"), settled=settled, retry=cf_retry, cf=man.get("cf"),
+                              unplayed=man.get("unplayed"))
             first_matches = matches
             if man.get("status") != "completed":
                 man["cf_check"] = check
@@ -1016,6 +1136,9 @@ def sync_tools(host=HOST, user=REMOTE_USER, remote_root=REMOTE_ROOT):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--phase"]:
+        return _phase_main(*argv[1:4])
     ap = argparse.ArgumentParser(description="Convert one Project64k (PJ64k) krec to .rmgr replay files. "
                                              "Project64k krecs only, not RMG-K krecs.")
     ap.add_argument("krec", help="a .krec file, or a session id (<id>.krec under --src-dir)")

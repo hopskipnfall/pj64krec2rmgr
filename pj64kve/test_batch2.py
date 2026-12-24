@@ -12,6 +12,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "pj64k-archive"))
+import coverage  # noqa: E402
 import run_batch as rb  # noqa: E402
 import run_krec as rk  # noqa: E402
 import sessionlist as sl  # noqa: E402
@@ -21,6 +22,7 @@ from test_convert import GAME, block, inp, make_pj64k  # noqa: E402
 from test_layouts import chat, drop, make_krc0, make_raw  # noqa: E402
 
 STAMP = 0x64F9B0EF
+NOTHING_UNPLAYED = {"gameplay_s": 0, "uncovered_s": 0, "uncovered": []}
 
 
 def sha_of(b):
@@ -212,9 +214,13 @@ class RunKrecSourceTests(unittest.TestCase):
             return dest, True
         self.patch = mock.patch.object(rk, "fetch_krec", fake_fetch)
         self.patch.start()
+        # the stub records one or two matches of a long krec: the too-few-matches rule is tested on its own
+        self.cov = mock.patch.object(rk.coverage, "measure", lambda rows, n, m: dict(NOTHING_UNPLAYED))
+        self.cov.start()
 
     def tearDown(self):
         self.patch.stop()
+        self.cov.stop()
         shutil.rmtree(self.out, ignore_errors=True)
         shutil.rmtree(self.src, ignore_errors=True)
 
@@ -792,6 +798,163 @@ class RunKrecSourceTests(unittest.TestCase):
         self.assertTrue(calls[0]["cf_retry"])
         self.assertNotIn("source", calls[1])
         self.assertNotIn("keep_tape", calls[0])
+
+
+def play_rows(*spans, n=None, ports=2):
+    """Rows of a tape on which `ports` ports change their input every frame inside each (first, end)
+    second of spans, and hold still elsewhere."""
+    n = n or max(b for _, b in spans) * 60 + 600
+    rows = [[0] * 4 for _ in range(n)]
+    for a, b in spans:
+        for i in range(a * 60, b * 60):
+            for p in range(ports):
+                rows[i][p] = (i % 7) + 1
+    return rows
+
+
+def entry(go_s, end_s):
+    return {"open_idx": go_s * 60, "go_idx": go_s * 60, "frames": (end_s - go_s) * 60, "expected_frames": None}
+
+
+class CoverageTests(unittest.TestCase):
+    def test_gameplay_no_match_covers_is_uncovered(self):
+        rows = play_rows((20, 140), (200, 290))
+        r = coverage.measure(rows, 2, [])          # a second is trimmed off each end by the 10 s window
+        self.assertEqual((r["gameplay_s"], r["uncovered_s"], r["uncovered"]), (206, 206, [118, 88]))
+        r = coverage.measure(rows, 2, [entry(20, 140)])
+        self.assertEqual(r["uncovered"], [88])
+        self.assertEqual(coverage.measure(rows, 2, [entry(20, 140), entry(200, 290)])["uncovered_s"], 0)
+        # a match that stopped early still covers what the krec's estimate says it lasted
+        short = dict(entry(20, 40), expected_frames=120 * 60)
+        self.assertEqual(coverage.measure(rows, 2, [short])["uncovered"], [88])
+
+    def test_one_player_and_short_bursts_are_not_gameplay(self):
+        self.assertEqual(coverage.measure(play_rows((0, 100), ports=1), 2, [])["gameplay_s"], 0)
+        self.assertEqual(coverage.measure(play_rows((0, 100), ports=1), 1, [])["gameplay_s"], 0)
+        self.assertEqual(coverage.measure(play_rows((10, 30), (60, 80)), 2, [])["gameplay_s"], 0)
+
+    def test_rule(self):
+        u = lambda got, total: {"gameplay_s": total, "uncovered_s": got}  # noqa: E731
+        for got, total, fires in ((225, 225, True), (157, 278, True), (60, 240, True), (59, 59, False),
+                                  (665, 4925, False), (155, 2734, False), (0, 0, False)):
+            self.assertEqual(rk.unplayed_suspect(u(got, total))[0], fires, (got, total))
+        none = rk.cf_assess([], cf=2, unplayed=u(225, 225))
+        self.assertEqual(none["state"], "replay")
+        self.assertIn("outside every recorded match", none["why"])
+        self.assertEqual(rk.cf_assess([], cf=2, unplayed=u(33, 33))["state"], "not_checkable")
+        self.assertEqual(rk.cf_assess([], cf=2, settled=True, unplayed=u(225, 225))["state"], "not_checkable")
+        self.assertEqual(rk.cf_assess([], cf=2, retry=False, unplayed=u(225, 225))["state"], "not_checkable")
+        good = [{"category": "good", "end_reason": 1, "reasons": [], "length_diff": 3}]
+        self.assertEqual(rk.cf_assess(good, cf=2, unplayed=u(157, 278))["state"], "replay")
+        self.assertEqual(rk.cf_assess(good, cf=2, unplayed=u(0, 278))["state"], "checked")
+
+
+@unittest.skipUnless(tr.HAVE, "needs the 67a0ba010102 krec and fixture")
+class PhaseTests(unittest.TestCase):
+    """The tape work in short-lived subprocesses gives the same files; its failures are reported."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="phase-")
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def convert(self, name, isolate, outcomes=("ok",), **kw):
+        out = os.path.join(self.d, name)
+        man = rk.run_krec("s", 1, out, None, launcher=tr.StubLauncher(list(outcomes)), krec_path=tr.KREC,
+                          isolate=isolate, **kw)
+        return man, os.path.join(out, "s")
+
+    def load(self, d, fn):
+        with open(os.path.join(d, fn), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_isolated_results_are_identical(self):
+        (m1, d1), (m2, d2) = self.convert("in", False), self.convert("iso", True)
+        self.assertEqual(m2["status"], "completed", m2)
+        for m in (m1, m2):
+            m.pop("elapsed_sec"), m.pop("play_sec")
+        self.assertEqual(m1, m2)
+        a, b = self.load(d1, "krec.json"), self.load(d2, "krec.json")
+        for k in (a, b):
+            for x in ("converted_at", "run_time_sec"):
+                k["session"].pop(x)
+        self.assertEqual(a, b)
+        a, b = self.load(d1, "sidecar.json"), self.load(d2, "sidecar.json")
+        for k in (a, b):
+            k["run"].pop("play_sec")
+        self.assertEqual(a, b)
+        self.assertEqual(sorted(os.listdir(d1)), sorted(os.listdir(d2)))
+        for fn in os.listdir(d1):
+            if fn.endswith(".rmgr"):
+                with open(os.path.join(d1, fn), "rb") as f, open(os.path.join(d2, fn), "rb") as g:
+                    self.assertEqual(f.read(), g.read())
+
+    def test_krec_json_carries_host_sha256_and_layout(self):
+        _m, d = self.convert("f", False)
+        sess_json = self.load(d, "krec.json")["session"]
+        self.assertIsNone(sess_json["source_host"])
+        with open(tr.KREC, "rb") as f:
+            self.assertEqual(sess_json["source_sha256"], sha_of(f.read()))
+        self.assertEqual(sess_json["layout"], "KRC1")
+        src = {"host": "otherbox", "user": "someone", "path": "/r/x.krec", "file": "x.krec"}
+        with mock.patch.object(rk, "fetch_krec", lambda s, dest, log=None: (tr.KREC, True)):
+            out = os.path.join(self.d, "h")
+            rk.run_krec("s", 1, out, None, launcher=tr.StubLauncher(["ok"]), source=src, keep_krec=False)
+        self.assertEqual(self.load(os.path.join(out, "s"), "krec.json")["session"]["source_host"], "otherbox")
+
+    def test_an_error_in_a_subprocess_is_reported_like_one_in_process(self):
+        bad = os.path.join(self.d, "bad.krec")
+        with open(bad, "wb") as f:
+            f.write(b"not a krec")
+        got = [rk.run_krec("s", 1, os.path.join(self.d, str(i)), None, launcher=tr.StubLauncher([]),
+                           krec_path=bad, isolate=i) for i in (False, True)]
+        self.assertEqual([m["status"] for m in got], ["error", "error"])
+        self.assertEqual(got[0]["error"], got[1]["error"])
+
+    def test_a_subprocess_that_dies_is_an_infrastructure_error(self):
+        real = rk.subprocess.run
+
+        def killed(cmd, *a, **k):
+            if "--phase" in cmd:
+                return rk.subprocess.CompletedProcess(cmd, -9)
+            return real(cmd, *a, **k)
+        with mock.patch.object(rk.subprocess, "run", killed):
+            man, d = self.convert("k", True, outcomes=())
+        self.assertEqual(man["status"], "infra_error")
+        self.assertIn("ended with status -9", man["error"])
+        self.assertEqual([f for f in os.listdir(d) if f.startswith("work-")], [])
+
+    def test_at_most_two_tape_builds_at_once(self):
+        import threading
+        import time
+        now, peak, lock = [0], [0], threading.Lock()
+
+        def slow(a):
+            with lock:
+                now[0] += 1
+                peak[0] = max(peak[0], now[0])
+            time.sleep(0.05)
+            with lock:
+                now[0] -= 1
+            return {}
+        with mock.patch.dict(rk.PHASES, {"prepare": slow}):
+            ts = [threading.Thread(target=rk._phase, args=("prepare", {}, False)) for _ in range(8)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        self.assertEqual(peak[0], 2)
+
+    def test_batch_asks_for_isolation(self):
+        seen = []
+
+        def runner(sid, slot, out, timeout_s, **kw):
+            seen.append(kw.get("isolate"))
+            os.makedirs(os.path.join(out, sid), exist_ok=True)
+            return ok_manifest(sid)
+        rb.Batch(["a"], self.d, 1, runner=runner, sleep=lambda s: None, isolate=True).run()
+        self.assertEqual(seen, [True])
 
 
 class InvalidSettingsTests(unittest.TestCase):

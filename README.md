@@ -143,6 +143,7 @@ wineserver -w
 unset WINEPREFIX WINEARCH
 ```
 
+Without a display `wineboot` may print `err:ole:...` lines; the steps still worked.
 Keep exactly one ROM in that folder, under exactly that name.
 
 The original setup chose the plugins in the emulator's **Options > Settings** dialog instead
@@ -176,9 +177,10 @@ cp pj64krec2rmgr.example.ini pj64krec2rmgr.ini    # git-ignored
 `PJ64KREC2RMGR_CONFIG=/path/to/file.ini` selects another file. The settings are described
 in the example file. The one most people want:
 
-* `[players] user`: your own nicknames. They are used to work out which port was you and to
-  guess the opponent's name in 2-player sessions. Without them, the recording's local player
-  is taken to be you, and no name is guessed from chat alone.
+* `[players] user`: your own nicknames. They are used to work out which port was you, to name
+  that port from your chat messages, and to guess the opponent's name in 2-player sessions.
+  Without them, the recording's local player is taken to be you, and no name is guessed from
+  chat alone.
 
 `[runner] root` is where slots live (default `~/pj64krec2rmgr`; no spaces).
 
@@ -228,7 +230,7 @@ out/
   <session>/
     <yymmddhhmmss>-pj64k-cf<N>-<session>-<n>.rmgr    one per match (local time)
     <session>.krec       copy of the source (--no-keep-krec to skip)
-    krec.json            the session and its matches
+    krec.json            the session, its matches, and the gameplay no match covers
     manifest.json        how this run went (status, markers, timings)
     sidecar.json         how the files were made: emulator, plugins and ROM hashes, counter
                          factor and why, Wine version, host name, player names and the basis
@@ -261,10 +263,12 @@ does not record it. The order of choice is:
 
 Those mentions are often wrong: `--cf-first two` ignores them on the first try.
 
-After a completed playback, if the match lengths are far from what the krec implies (at
-least two matches and 75% of those checkable are 1000 or more frames off, or the only
-checkable one is and also looks desynced), the session is played again at the other value,
-and the second result is kept only if it has more good matches. `run_batch.py` does this
+After a completed playback the session is played again at the other value when the result
+looks wrong: the match lengths are far from what the krec implies (at least two matches and
+75% of those checkable are 1000 or more frames off, or the only checkable one is and also
+looks desynced), or matches seem to be missing (at least 60 seconds, and a quarter of the
+gameplay visible in the krec's inputs, fall outside every recorded match). The second result
+is kept only if it has more good matches. `run_batch.py` does this
 unless you pass `--no-cf-retry`; `run_krec.py` only with `--cf-retry`. `run_batch.py` also
 tries the other value after two failed playbacks. `krec.json` records what happened
 (`cf_check`, `cf_retry`).
@@ -336,7 +340,7 @@ Start with `out/<session>/run.log` and `logs/`. `manifest.json` has `status`, `r
 | 5 | emulator exited early | `logs/wine.log`; is `Project64KVE_laa.exe` present, is 32-bit Wine installed |
 | 6 | Xvfb failed | `logs/xvfb.log` |
 | 7 | slot busy | another run holds `slots/slotN/.lock` |
-| 8 | slot not set up | run `setup_slot.sh` by hand (step 3) and read its message |
+| 8 | slot not set up (`error` may say "fetch failed"; `run.log` has the reason) | DLLs built? run `setup_slot.sh` by hand (step 3) and read its message |
 | 124 | the runner stopped an overdue job | as for 3 |
 | 130 / 143 | interrupted / terminated | |
 | 255 | copying or connecting failed | rsync installed; ssh settings |
@@ -360,7 +364,7 @@ through the emulator from this repository yet.**
 
 * The code was developed under `Tools/` in
   [hopskipnfall/RMG-K](https://github.com/hopskipnfall/RMG-K) and moved here, last at commit
-  `a133a2de`, which is not published on GitHub.
+  `b6814901`, which is not published on GitHub.
 * That work branched from
   [Jay-Day/RMG-K commit 38d43e9cc801c46052a06b52946e9b156524e825](https://github.com/Jay-Day/RMG-K/commit/38d43e9cc801c46052a06b52946e9b156524e825)
   (2026-12-07).

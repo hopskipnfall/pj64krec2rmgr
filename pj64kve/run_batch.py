@@ -434,7 +434,7 @@ class Batch:
                  reclaim_min_s=60.0, allow_check_s=60.0, infra_backoff_s=300.0, infra_max=5,
                  sleep=time.sleep, clock=time.time, log=None, sources=None, keep_krec=True,
                  keep_tape=False, cf_retry=False, cf_first="hint", min_free_bytes=0, disk_free=None, disk_wait_s=60.0,
-                 reachable=None, host_wait_s=60.0, host_wait_max_s=600.0):
+                 reachable=None, host_wait_s=60.0, host_wait_max_s=600.0, isolate=False):
         self.sessions, self.out, self.max_slots = list(sessions), out, max(1, max_slots)
         self.board = board
         self.runner = runner or rk.run_krec
@@ -456,6 +456,7 @@ class Batch:
         self.active = 0
         self.infra_count = {}
         self.dropped = {}                    # session -> infrastructure failures it was given up after
+        self.isolate = isolate               # tape work in short-lived subprocesses (run_krec._phase)
         self.reachable = reachable           # () -> bool: is the other machine up? (None: never waits for it)
         self.host_wait_s, self.host_wait_max_s = host_wait_s, host_wait_max_s
         self._host_down_posted = False
@@ -539,6 +540,8 @@ class Batch:
                 extra["cf_retry"] = True
             if self.cf_first != "hint":
                 extra["cf_first"] = self.cf_first
+            if self.isolate:
+                extra["isolate"] = True
             man = self.runner(sid, slot, self.out, None, src_dir=self.src_dir, cf_table=self.cf_table,
                               attempt=attempt, klass=rk.DEFAULT_CLASS, should_stop=self.should_stop, **extra)
             if man.get("status") != "error":
@@ -890,7 +893,8 @@ def main(argv=None):
               retry_errors=a.retry_errors, src_dir=a.src_dir, cf_table=rk.load_cf_table(a.cf_from),
               sources=sources, keep_krec=not a.no_keep_krec, keep_tape=a.keep_tape,
               cf_retry=not a.no_cf_retry, cf_first=a.cf_first, min_free_bytes=int(a.min_free_gb * 1e9),
-              reachable=host_reachable if rk.HOST and not a.no_board else None)
+              reachable=host_reachable if rk.HOST and not a.no_board else None,
+              isolate=True)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda s, f: b.request_stop("signal %d" % s))
     try:

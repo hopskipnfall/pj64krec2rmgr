@@ -41,6 +41,38 @@ class NamesTests(unittest.TestCase):
         self.assertEqual(a["names"][1], b"")            # no chat-2p guess: the chatter may be the recorder
         self.assertEqual(a["user_port"], 1)             # the header's local player
 
+    def test_local_nick_names_the_header_local_port_and_the_other_by_elimination(self):
+        t = mk(2, 2, [V, chat("testerb＠3先", "gg"), chat("甲[CF2]", "gg"), chat("Server", "x")])
+        a = names.analyse(t)
+        self.assertEqual(a["names"][:2], [enc("testerb＠3先"), enc("甲[CF2]")])
+        self.assertEqual(a["basis"][:2], ["chat-2p", "local-nick"])
+        self.assertEqual(a["user_port"], 2)
+
+    def test_local_nick_in_three_player_sessions_names_only_the_local_port(self):
+        t = mk(3, 3, [V, chat("7"), chat("甲[CF2-1]@mati"), chat("甲[CF2]"), tapemod.Drop(enc("こけし@待ち"), 1)])
+        a = names.analyse(t)
+        self.assertEqual(a["names"][:3], [enc("こけし@待ち"), b"", enc("甲[CF2-1]@mati")])
+        self.assertEqual(a["basis"][:3], ["drop", "unknown", "local-nick"])
+        self.assertEqual({n["nick"] for n in a["nicks"] if n["kind"] == "chat"},
+                         {"7", "甲[CF2-1]@mati", "甲[CF2]"})
+
+    def test_local_nick_never_overrides_a_drop(self):
+        t = mk(2, 1, [V, chat("甲"), tapemod.Drop(enc("ABC"), 1)])
+        self.assertEqual(names.analyse(t)["names"][0], enc("ABC"))
+        # a drop shows the user's nick on the other port: the local port is not the user's
+        t = mk(2, 1, [V, chat("甲"), tapemod.Drop(enc("甲"), 2)])
+        self.assertEqual(names.analyse(t)["basis"][:2], ["unknown", "drop"])
+
+    def test_two_different_user_nicks_leave_the_local_port_unnamed(self):
+        t = mk(2, 1, [V, chat("甲"), chat("own")])
+        a = names.analyse(t)
+        self.assertEqual(a["basis"][0], "unknown")
+        self.assertTrue(a["notes"])
+
+    def test_no_elimination_without_a_sign_of_the_user(self):
+        t = mk(2, 1, [V, chat("偽名＠待ち", "hi")])
+        self.assertEqual(names.analyse(t)["basis"][:2], ["unknown", "unknown"])
+
     def test_drop_is_slot_exact(self):
         t = mk(2, 1, [V, tapemod.Drop(enc("甲＠待ち"), 1), tapemod.Drop(enc("guest"), 2)])
         a = names.analyse(t)

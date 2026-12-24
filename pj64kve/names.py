@@ -2,9 +2,11 @@
 
 Order of evidence ("the user" is whoever the local config file's nicknames name):
   1. drop records, slot-exact (basis "drop"; tape.names already holds them);
+  1b. "local-nick": a nick of the user's that chats in the session names the header's local port
+     (when no drop record names it and no drop shows the user's nick on another port);
   2. "chat-2p": in a 2-player session, a chat nick that is neither the user's nor "Server"
      belongs to the port that is not the user's, when that port has no name yet and exactly one
-     such nick (by base nick) chatted;
+     such nick (by base nick) chatted; only when a drop or chat shows the user's nick;
   3. "server-lag": a Server line "Recommendation: <nick> should try playing on Nf" (or the
      Japanese form) right after a lag-by-players line "P1: x, P2: y" names the port with the
      unique largest lag, when every such pairing for that nick agrees and the port is free.
@@ -135,8 +137,26 @@ def analyse(tape):
     else:
         user_port = local
 
-    # 2. chat-2p
-    if players.USER_NAMES and n == 2 and user_port in (1, 2):
+    # 1b. local-nick: the header's local port is the person who made the krec, and a nick of the user
+    # (see players.USER_NAMES) that chats in the session is theirs, whatever its variant ("甲[CF2]",
+    # "甲[CF2-1]@mati"). Never over a drop name; not when a drop already shows the user's nick elsewhere.
+    if 1 <= local <= min(n, 4) and not names[local - 1] and not user_ports:
+        mine = [g for g in chat_nicks if g and players.is_user_nick(first_full_str(first_full, g))
+                and g not in taken]
+        if len(mine) == 1:
+            names[local - 1] = first_full[mine[0]]
+            basis[local - 1] = "local-nick"
+            taken.add(mine[0])
+            user_port = local
+        elif len(mine) > 1:
+            notes.append("%d user nicks chatted; the local port %d stays unnamed" % (len(mine), local))
+
+    # 2. chat-2p: by elimination, so only when something shows the user was in the session (a drop or a
+    # chat under the user's nick). Without it the krec may be someone else's, and the nick that chats
+    # may be the local player's own.
+    user_seen = bool(user_ports) or any(g and players.is_user_nick(first_full_str(first_full, g))
+                                        for g in chat_nicks)
+    if n == 2 and user_port in (1, 2) and user_seen:
         other = 3 - user_port
         cands = [g for g in chat_nicks
                  if g and not players.is_user_nick(first_full_str(first_full, g)) and g not in taken]
