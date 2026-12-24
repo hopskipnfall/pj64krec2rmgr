@@ -69,9 +69,9 @@ committed to this repository.
   `8bccbb95d1615dfeabf8f91f826140a65c5bdd2e5c2e07da9778e8d0500893d5`.
 * Your Japanese ROM in `.z64` byte order. The one used here has SHA-256
   `f69fb97addb8eabad5162b86e804749f9f5cd5928e573bd56d984d023063b05a`.
-* Per krec being played at once: about 0.35 of a CPU thread and 370 MiB for the emulator,
-  plus the recorder (about 100 MiB of its own and its view of the shared ring), and roughly
-  130 MB free in `/dev/shm`. With drawing on (`--draw`) the emulator needs about 2.5 cores.
+* Per krec being played at once: 0.25 to 0.35 of a CPU thread and 300 to 370 MiB of memory
+  for the emulator, about 70 MiB for the recorder, and roughly 130 MB free in `/dev/shm`.
+  With drawing on (`--draw`) the emulator needs from about 1.2 to 2.5 threads.
 
 On Ubuntu 24.04:
 
@@ -376,9 +376,10 @@ folder), 4 (another batch or playback is already running), 5 (workers kept dying
 
 ## What has been verified
 
-A real krec has been converted from this repository on Linux, driving the emulator on a
+Real krecs have been converted from this repository on Linux, driving the emulator on a
 second machine over ssh, and the output was byte-identical to that of the code this
-repository was taken from. Also: the DLLs build, a slot can be set up as described, the
+repository was taken from (apart from the random file id in the header). Without drawing,
+sessions at counter factor 1 and 2 gave the same decompressed data as with drawing. Also: the DLLs build, a slot can be set up as described, the
 tests, and byte-identical tapes against the original code for a sample of real krecs.
 
 ## Where the code comes from
