@@ -490,7 +490,7 @@ class RunKrecSourceTests(unittest.TestCase):
         self.assertEqual(rows[0]["cf_check"], "replayed")
         self.assertEqual(rows[0]["cf_kept"], "1")
         self.assertEqual(rows[0]["source_file"], self.name)
-        self.assertEqual(list(rows[0])[-4:], ["cf_check", "cf_check_why", "cf_kept", "source_file"])
+        self.assertEqual(list(rows[0])[-5:], ["cf_check", "cf_check_why", "cf_kept", "source_file", "rom"])
         self.assertEqual(list(rows[0])[:21], rb.CSV_COLS[:21])
 
     def test_disk_full_anywhere_is_infrastructure(self):
