@@ -13,28 +13,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import roms  # noqa: E402
 
 
-def _span(data: bytes, section: str):
-    """(start, end) of a section, or None."""
-    head = section.encode()
-    start = data.find(head)
-    if start < 0:
-        return None
-    nxt = data.find(b"\n[", start + len(head))
-    return start, len(data) if nxt < 0 else nxt
-
-
 def _missing(profile):
     return SystemExit("set_cf: the rom database has no section %s for %s" % (profile.section, profile.emulator_name))
 
 
 def ensure_section(data: bytes, profile) -> bytes:
     """data with a section for the profile; bytes already there are not touched."""
-    if _span(data, profile.section):
+    if roms.section_span(data, profile.section):
         return data
     if not profile.copy_of:
         raise _missing(profile)
     source = roms.PROFILES[profile.copy_of]
-    span = _span(data, source.section)
+    span = roms.section_span(data, source.section)
     if not span:
         raise _missing(source)
     keys = [line for line in data[span[0]:span[1]].replace(b"\r", b"").split(b"\n")[1:] if b"=" in line]
@@ -52,7 +42,7 @@ def ensure_section(data: bytes, profile) -> bytes:
 
 
 def set_cf(data: bytes, cf: int, profile) -> bytes:
-    span = _span(data, profile.section)
+    span = roms.section_span(data, profile.section)
     if not span:
         raise _missing(profile)
     start, end = span
@@ -78,16 +68,18 @@ def main(argv):
         data = f.read()
     full = ensure_section(data, profile)
     out = set_cf(full, cf, profile)
+    if full != data:
+        # the emulator's cached ROM list does not know the new entry. Gone before the database is
+        # written: a kill in between must not leave the old list beside the new database
+        try:
+            os.remove(os.path.join(os.path.dirname(os.path.abspath(path)), "Project64.cache"))
+        except FileNotFoundError:
+            pass
     if out != data:
         tmp = path + ".tmp"
         with open(tmp, "wb") as f:
             f.write(out)
         os.replace(tmp, path)
-    if full != data:        # the emulator's cached ROM list does not know the new entry
-        try:
-            os.remove(os.path.join(os.path.dirname(os.path.abspath(path)), "Project64.cache"))
-        except FileNotFoundError:
-            pass
     print("cf=%d" % cf)
 
 

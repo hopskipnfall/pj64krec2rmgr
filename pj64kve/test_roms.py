@@ -17,6 +17,7 @@ for d in (HERE, os.path.join(HERE, "slot"), os.path.join(HERE, "..", "pj64k-arch
     sys.path.insert(0, d)
 import check  # noqa: E402
 import convert  # noqa: E402
+import rmgr  # noqa: E402
 import roms  # noqa: E402
 import run_batch  # noqa: E402
 import run_krec  # noqa: E402
@@ -24,6 +25,8 @@ import set_cf  # noqa: E402
 import sessionlist  # noqa: E402
 import slot_info  # noqa: E402
 import tape as tapemod  # noqa: E402
+import testutil  # noqa: E402
+import verdict  # noqa: E402
 from test_convert import block, inp, make_pj64k  # noqa: E402
 import test_runner  # noqa: E402
 
@@ -45,6 +48,30 @@ def write_tape(d, game, name="x.tape"):
     path = os.path.join(d, name)
     tapemod.write_tape(tapemod.build_tape(krec(game)), path)
     return path
+
+
+def rom_bytes(key, order="z64"):
+    """A file with just the header setup_slot.sh reads: magic, the two CRCs and the country of the section."""
+    crc1, crc2, country = roms.PROFILES[key].section.strip("[]").replace("-C:", "-").split("-")
+    head = bytearray(0x40)
+    head[:4] = bytes.fromhex("80371240")
+    head[0x10:0x18] = bytes.fromhex(crc1 + crc2)
+    head[0x3E] = int(country, 16)
+    if order == "v64":
+        head[0::2], head[1::2] = head[1::2], head[0::2]
+    elif order == "n64":
+        head = bytearray(b"".join(bytes(head[i:i + 4][::-1]) for i in range(0, 0x40, 4)))
+    return bytes(head)
+
+
+def put(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def get(path):
+    with open(path, "rb") as f:
+        return f.read()
 
 
 def section(data, header):
@@ -166,6 +193,105 @@ class RomDatabase(unittest.TestCase):
             self.assertTrue(os.path.exists(cache))        # nothing added: the list is left alone
 
 
+class SectionAtLineStart(unittest.TestCase):
+    DATA = (b"// see " + NA_SECTION + b"\r\nCounter Factor=5\r\n\r\n" + NA_SECTION
+            + b"\r\nCounter Factor=2\r\n")
+
+    def test_a_header_quoted_inside_a_line_is_not_a_section(self):
+        na = roms.PROFILES["na"]
+        self.assertEqual(set_cf.set_cf(self.DATA, 1, na),
+                         self.DATA.replace(b"Counter Factor=2", b"Counter Factor=1"))
+        with self.assertRaisesRegex(SystemExit, "no section"):
+            set_cf.set_cf(b"// see " + NA_SECTION + b"\r\nCounter Factor=5\r\n", 1, na)
+
+    def test_slot_info_reads_the_same_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            emu = os.path.join(d, "slot", "emu", "Project64KVE")
+            os.makedirs(emu)
+            put(os.path.join(emu, "Project64.rdb"), self.DATA)
+            out = io.StringIO()
+            done = subprocess.CompletedProcess([], 0, b"", b"")
+            with mock.patch.object(slot_info.subprocess, "run", return_value=done), redirect_stdout(out):
+                slot_info.main(os.path.join(d, "slot"), write_tape(d, "Super Smash Bros. (U)"))
+            self.assertEqual(json.loads(out.getvalue())["rom_database_counter_factor"], 2)
+
+
+class CacheBeforeDatabase(unittest.TestCase):
+    def test_a_kill_at_the_replace_cannot_leave_a_stale_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            rdb, cache = os.path.join(d, "Project64.rdb"), os.path.join(d, "Project64.cache")
+            put(rdb, RDB)
+            put(cache, b"old list")
+            tape = write_tape(d, "19XXTE 1.6")
+            with mock.patch.object(set_cf.os, "replace", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    set_cf.main(["set_cf.py", rdb, "1", tape])
+            self.assertEqual(get(rdb), RDB)
+            self.assertFalse(os.path.exists(cache))
+
+
+class CounterFactorDefault(unittest.TestCase):
+    def test_per_rom(self):
+        for game, want in ((J_KREC, 2), ("Super Smash Bros. (U) [!]", 1), ("19XXTE 1.6", 1)):
+            self.assertEqual(tapemod.choose_cf(krec(game)), (want, "default (no nick/chat hint)"), game)
+            self.assertEqual(tapemod.build_tape(krec(game)).cf, want, game)
+        self.assertEqual([roms.PROFILES[k].default_cf for k in ("j", "na", "te16")], [2, 1, 1])
+
+    def test_cf_first_two_starts_at_the_roms_default(self):
+        for game, hint, want in ((J_KREC, "CF1", 2), ("19XXTE 1.6", "CF2", 1), ("Super Smash Bros. (U)", "CF2", 1)):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "x.krec")
+                put(path, make_pj64k([(3, b"someone\0" + hint.encode() + b"\0"), inp(block(), block())], game=game))
+                args = {"krec_path": path, "cut": False, "cf_force": None, "cf_settled": None, "cf_first": "two"}
+                tape = run_krec._load_tape(args)[3]
+                self.assertEqual(tape.cf, want, game)
+                self.assertIn("nick/chat hint ignored", tape.cf_source, game)
+
+    def test_a_wrong_looking_te16_replay_goes_from_cf1_to_cf2(self):
+        with tempfile.TemporaryDirectory() as d:
+            # two ports changing their input for 100 s and no match recorded
+            records = [inp(block(bytes([0, 0, f % 7, f % 5])), block(bytes([0, 0, f % 5, f % 7])))
+                       for f in range(6000)]
+            path = os.path.join(d, "60aaaaaa0102.krec")
+            put(path, make_pj64k(records, game="19XXTE 1.6"))
+            launcher = test_runner.StubLauncher(["empty", "empty"])
+            man = run_krec.run_krec("60aaaaaa0102", 1, os.path.join(d, "out"), None, launcher=launcher,
+                                    source={"path": path, "file": os.path.basename(path)}, cf_retry=True)
+            self.assertEqual([c["cf"] for c in launcher.calls], [1, 2], man)
+
+
+class MainByPath(unittest.TestCase):
+    def test_na_and_te16_krecs_given_by_path_are_accepted(self):
+        for game, sid in (("Super Smash Bros. (U) [!]", "60aaaaaa0102"), ("19XXTE 1.6", "60aaaaab0102")):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, sid + ".krec")
+                put(path, krec(game))
+                with mock.patch.object(run_krec, "run_krec", return_value={"status": "completed"}) as run, \
+                        mock.patch.object(sys, "stderr", io.StringIO()) as err, redirect_stdout(io.StringIO()):
+                    rc = run_krec.main([path, "--out", os.path.join(d, "out")])
+                self.assertEqual(rc, 0, err.getvalue())
+                self.assertEqual(run.call_args.args[0], sid)
+
+
+class Verdict(unittest.TestCase):
+    """classify_match hands the ROM's hold-to-pause length to the length estimate."""
+
+    def classify(self, game, rows, frames):
+        m = rmgr.parse(testutil.build_rmgr(frames=frames))
+        return verdict.classify_match(m, tapemod.build_tape(krec(game)), 1, rows=rows, go_idx=0)
+
+    def test_expected_length(self):
+        rows = HoldToPause().rows([(600, 0, 40)])
+        for game, want in ((J_KREC, 600), ("19XXTE 1.6", 630)):
+            d = self.classify(game, rows, 630)["details"]
+            self.assertEqual((d["expected_frames"], d["expected_mode"]), (want, "abort"), game)
+
+    def test_start_taps_do_not_clear_a_19xxte_length_mismatch(self):
+        rows = quiet_tape([(1100, 0, 1), (1140, 0, 1)], moving=1700)
+        self.assertNotIn("length_mismatch", self.classify(J_KREC, rows, 1000)["reasons"])
+        self.assertIn("length_mismatch", self.classify("19XXTE 1.6", rows, 1000)["reasons"])
+
+
 class SlotInfo(unittest.TestCase):
     def test_reports_the_tapes_rom_and_section(self):
         with tempfile.TemporaryDirectory() as d:
@@ -206,9 +332,9 @@ class SetupSlot(unittest.TestCase):
                   os.path.join(self.template, "emu", "Project64KVE", "Plugin")):
             os.makedirs(p)
         for path in ("emu/Project64KVE/Project64KVE_laa.exe", "emu/Project64KVE/kailleraclient.dll",
-                     "emu/Project64KVE/Plugin/Jabo.dll", "pfx32/system.reg", "pfx32/user.reg",
-                     self.rom_dir + "/" + self.J_ROM):
+                     "emu/Project64KVE/Plugin/Jabo.dll", "pfx32/system.reg", "pfx32/user.reg"):
             open(os.path.join(self.template, path), "w").close()
+        put(os.path.join(self.template, self.rom_dir, self.J_ROM), rom_bytes("j"))
         for name, body in (("wineserver", "exit 0\n"),
                            ("wine", 'echo "    Graphics Dll    REG_SZ    Jabo.dll"\n'
                                     '[ -f "$WINEPREFIX/done" ] && echo PJ64KVEWrap.dll\n'
@@ -230,9 +356,78 @@ class SetupSlot(unittest.TestCase):
         return subprocess.run(["bash", os.path.join(HERE, "slot", "setup_slot.sh"), self.slot] + list(args),
                               capture_output=True, text=True, env=self.env, timeout=60)
 
+    def assert_refused(self, r, *words):
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        for w in words:
+            self.assertIn(w, r.stderr)
+
+    def test_a_missing_or_wrong_rom_never_wipes_the_slot(self):
+        self.assertEqual(self.setup_slot().returncode, 0)
+        ok = os.path.join(self.slot, ".setup-ok")
+        kept = os.path.join(self.slot, "emu", "Project64KVE", "kept")
+        put(kept, b"x")
+        tape = write_tape(self.d, "19XXTE 1.6", "te.tape")
+        self.assert_refused(self.setup_slot(tape), "19XXTE 1.6.z64")
+        source = os.path.join(self.template, self.rom_dir, "19XXTE 1.6.z64")
+        for wrong in (rom_bytes("na"), rom_bytes("te16", "v64"), b"short"):
+            put(source, wrong)
+            self.assert_refused(self.setup_slot(tape), "19XXTE 1.6.z64")
+            self.assertTrue(os.path.exists(ok) and os.path.exists(kept))
+            self.assertFalse(os.path.exists(os.path.join(self.slot, self.rom_dir, "19XXTE 1.6.z64")))
+
+    def test_a_slot_to_be_rebuilt_is_checked_against_the_template_first(self):
+        self.assertEqual(self.setup_slot().returncode, 0)
+        os.remove(os.path.join(self.slot, ".setup-ok"))
+        kept = os.path.join(self.slot, "emu", "Project64KVE", "kept")
+        put(kept, b"x")
+        self.assert_refused(self.setup_slot(write_tape(self.d, "19XXTE 1.6", "te.tape")), "template")
+        self.assertTrue(os.path.exists(kept))
+
+    def test_j_setups_that_work_today_keep_working(self):
+        rom = os.path.join(self.template, self.rom_dir, self.J_ROM)
+        tape = write_tape(self.d, J_KREC, "j.tape")
+        for order in ("v64", "n64"):          # the emulator reads any byte order
+            put(rom, rom_bytes("j", order))
+            shutil.rmtree(self.slot, ignore_errors=True)
+            r = self.setup_slot(tape)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        os.rename(rom, os.path.join(self.template, self.rom_dir, "my own name.z64"))
+        shutil.rmtree(self.slot)
+        r = self.setup_slot(tape)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        put(os.path.join(self.template, self.rom_dir, self.J_ROM), rom_bytes("na"))
+        shutil.rmtree(self.slot)
+        self.assert_refused(self.setup_slot(tape), self.J_ROM)
+
+    def test_run_one_plays_te16_in_a_slot_that_ran_j(self):
+        put(os.path.join(self.template, self.rom_dir, "19XXTE 1.6.z64"), rom_bytes("te16"))
+        put(os.path.join(self.template, "emu", "Project64KVE", "Project64.rdb"), RDB)
+        src = os.path.join(self.d, "src")
+        os.makedirs(os.path.join(src, "slot"))
+        for name in ("run_one.sh", "setup_slot.sh", "set_cf.py", "slot_info.py"):
+            shutil.copy(os.path.join(HERE, "slot", name), os.path.join(src, "slot"))
+        shutil.copy(os.path.join(HERE, "roms.py"), src)
+        stub = os.path.join(src, "slot", "run_playback.sh")
+        put(stub, b"#!/bin/bash\nexit 0\n")
+        os.chmod(stub, 0o755)
+        emu = os.path.join(self.slot, "emu", "Project64KVE")
+
+        def run_one(game, name, cf):
+            r = subprocess.run([os.path.join(src, "slot", "run_one.sh"), self.slot, write_tape(self.d, game, name),
+                                name, cf, "60"], capture_output=True, text=True, env=self.env, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return json.loads(get(os.path.join(self.slot, "out", name, "slot_info.json")))
+
+        self.assertEqual(run_one(J_KREC, "j", "2")["rom"]["profile"], "j")
+        put(os.path.join(emu, "Project64.cache"), b"C:\\icons\\Project64k\\rom\\" + self.J_ROM.encode())
+        info = run_one("19XXTE 1.6", "te", "1")
+        self.assertEqual((info["rom"]["profile"], info["rom_database_counter_factor"]), ("te16", 1))
+        self.assertEqual(get(os.path.join(self.slot, self.rom_dir, "19XXTE 1.6.z64")), rom_bytes("te16"))
+        self.assertIn(b"Counter Factor=1", section(get(os.path.join(emu, "Project64.rdb")), TE_SECTION))
+        self.assertFalse(os.path.exists(os.path.join(emu, "Project64.cache")))
+
     def test_a_cache_that_does_not_list_the_rom_is_dropped(self):
-        with open(os.path.join(self.template, self.rom_dir, "19XXTE 1.6.z64"), "w") as f:
-            f.write("rom")
+        put(os.path.join(self.template, self.rom_dir, "19XXTE 1.6.z64"), rom_bytes("te16"))
         self.assertEqual(self.setup_slot().returncode, 0)
         cache = os.path.join(self.slot, "emu", "Project64KVE", "Project64.cache")
         tape = write_tape(self.d, "19XXTE 1.6", "te.tape")
@@ -262,12 +457,10 @@ class SetupSlot(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("19XXTE 1.6.z64", r.stderr)
         self.assertIn("template", r.stderr)
-        with open(os.path.join(self.template, self.rom_dir, "19XXTE 1.6.z64"), "w") as f:
-            f.write("rom")
+        put(os.path.join(self.template, self.rom_dir, "19XXTE 1.6.z64"), rom_bytes("te16"))
         r = self.setup_slot(tape)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        with open(os.path.join(self.slot, self.rom_dir, "19XXTE 1.6.z64")) as f:
-            self.assertEqual(f.read(), "rom")
+        self.assertEqual(get(os.path.join(self.slot, self.rom_dir, "19XXTE 1.6.z64")), rom_bytes("te16"))
         self.assertFalse(os.path.exists(cache))           # the emulator has to list the ROMs again
 
 

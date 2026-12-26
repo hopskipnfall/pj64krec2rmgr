@@ -470,11 +470,14 @@ def _load_tape(a):
     cf_arg = cf_force if cf_force is not None else a["cf_settled"]
     policy_note = None
     if cf_arg is None and a["cf_first"] == "two":
-        # a nick hint is right only about half the time for CF 1 (first batch: 5 of 13), so the
-        # first try is CF 2 unless the mupen archive settled it; the retry covers a wrong guess
-        hint_cf, hint_src = tapemod.choose_cf(data)
-        if hint_src.startswith("nick/chat hint") and hint_cf != 2:
-            cf_arg, policy_note = 2, "cf2 first, nick/chat hint ignored (%s)" % hint_src
+        # on J a nick hint of CF 1 is right only about half the time (first batch: 5 of 13), so the
+        # first try is the ROM's default unless the mupen archive settled it; the retry covers a
+        # wrong guess. An unknown game is left to build_tape to refuse.
+        profile = roms.profile_for_game(convert.parse_pj64k(data)[0]["game"])
+        hint_cf, hint_src = tapemod.choose_cf(data) if profile else (None, "")
+        if hint_src.startswith("nick/chat hint") and hint_cf != profile.default_cf:
+            cf_arg = profile.default_cf
+            policy_note = "cf%d first, nick/chat hint ignored (%s)" % (cf_arg, hint_src)
     tape = tapemod.build_tape(data, cf=cf_arg)
     if policy_note:
         tape.cf_source = policy_note
@@ -1041,8 +1044,8 @@ def run_krec(session_id, slot, out_dir, timeout_s=None, *, draw=None, launcher=N
     pass's files left in place and a cf_retry_pending.json: the next run_krec of the session resumes
     at the second pass. cf_force plays the session at that counter factor only (the batch's third
     attempt after two errors) and, when the session folder holds the errored pass at the other
-    counter factor, plays beside it and replaces it only with strictly more good matches. cf_first: "hint" (the nick/chat hint, else 2) or "two" (2 unless the
-    mupen archive says otherwise). should_stop(): checked before each playback and between the passes."""
+    counter factor, plays beside it and replaces it only with strictly more good matches. cf_first: "hint" (the nick/chat hint, else the ROM's
+    default: 2 for J, 1 for NA and 19XXTE) or "two" (that default unless the mupen archive says otherwise). should_stop(): checked before each playback and between the passes."""
     t0 = time.time()
     sess_dir = os.path.join(out_dir, session_id)
     os.makedirs(sess_dir, exist_ok=True)
@@ -1262,7 +1265,8 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--timeout", type=float, default=None, help="playback limit in seconds (default: from the length)")
     ap.add_argument("--src-dir", default=DEFAULT_SRC_DIR, help="where a session id is looked up")
-    ap.add_argument("--cf", type=int, choices=range(1, 7), help="play at this counter factor")
+    ap.add_argument("--cf", type=int, choices=range(1, 7),
+                    help="play at this counter factor (default: nick/chat hint, else 2 for J and 1 for NA, 19XXTE)")
     ap.add_argument("--cf-from", default=DEFAULT_CF_STATE, help="JSON-lines table of known counter factors")
     ap.add_argument("--class", dest="klass", default=DEFAULT_CLASS, help="job class for the lease tool")
     ap.add_argument("--sync", action="store_true",
@@ -1272,7 +1276,9 @@ def main(argv=None):
     ap.add_argument("--list", help="sessions.json: take the krec's source from its entry")
     ap.add_argument("--no-keep-krec", action="store_true", help="do not copy the krec into the output")
     ap.add_argument("--keep-tape", action="store_true", help="copy the tape into the output")
-    ap.add_argument("--cf-first", choices=("hint", "two"), default="hint")
+    ap.add_argument("--cf-first", choices=("hint", "two"), default="hint",
+                    help="first counter factor: the nick/chat hint (default), or with 'two' the ROM's default "
+                         "(2 for J, 1 for NA and 19XXTE) whatever the hint says")
     ap.add_argument("--cf-retry", action="store_true", help="replay once at the other counter factor when it looks wrong")
     a = ap.parse_args(argv)
     print("config: %s" % localconfig.describe(), file=sys.stderr)
@@ -1284,7 +1290,7 @@ def main(argv=None):
         import sessionlist
         try:
             with open(a.krec, "rb") as f:
-                entry, why = sessionlist.describe(f.read(), os.path.basename(a.krec))
+                entry, why = sessionlist.describe(f.read(), os.path.basename(a.krec), tuple(roms.PROFILES))
         except OSError as e:
             entry, why = None, str(e)
         if entry is None:

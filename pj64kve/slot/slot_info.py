@@ -47,11 +47,11 @@ def main(slot, tape):
         plugins[name.strip()] = val.strip()
     cf = None
     try:
-        data = open(os.path.join(emu, "Project64.rdb"), "rb").read()
-        i = data.find(profile.section.encode())
-        nxt = data.find(b"\n[", i + 1)
-        m = re.search(rb"(?m)^Counter Factor=(\d+)", data[i:] if nxt < 0 else data[i:nxt])
-        cf = int(m.group(1)) if i >= 0 and m else None
+        with open(os.path.join(emu, "Project64.rdb"), "rb") as f:
+            data = f.read()
+        span = roms.section_span(data, profile.section)
+        m = re.search(rb"(?m)^Counter Factor=(\d+)", data[span[0]:span[1]]) if span else None
+        cf = int(m.group(1)) if m else None
     except OSError:
         pass
     fwd = None

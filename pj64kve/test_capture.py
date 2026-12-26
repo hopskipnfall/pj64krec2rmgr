@@ -74,6 +74,8 @@ class OtherRoms(unittest.TestCase):
                     data = f.read()
                 self.assertEqual(data[0x18:0x58].split(b"\0")[0], good)
                 self.assertTrue(cap.cheat_check[0]["one_shot"])
+                # NA's database section says 4 MB, 19XXTE's 8
+                self.assertEqual(cap.session_settings["expansion_pak"], 0 if game.startswith(b"Super") else 1)
 
     def test_unknown_game_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -109,6 +111,7 @@ class FrameLoop(unittest.TestCase):
             self.assertEqual(data[0x08:0x08 + 7], b"smash64")
             client = data[0x08 + 16 + 64:0x08 + 16 + 64 + 32].split(b"\0")[0]
             self.assertTrue(client.startswith(b"PJ64KVE converter 2"))
+            self.assertEqual(cap.session_settings["expansion_pak"], 1)
             self.assertEqual(len(cap.rec.matches), 1)
             m = cap.rec.matches[0]
             self.assertEqual((m["end"][2], m["frames"]), (40, []))  # written, then the frames are let go

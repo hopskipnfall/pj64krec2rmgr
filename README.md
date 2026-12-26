@@ -157,7 +157,7 @@ Without a display `wineboot` may print `err:ole:...` lines; the steps still work
 
 The other games' ROMs go in the same folder, under exactly the file names in the table at the
 top. A slot made before the template had one of them gets it copied over when it is first
-needed. The emulator only lists the ROMs named in its `Project64.cache`, so the slot's copy of
+needed, after its header (CRCs and country) has been checked. The emulator only lists the ROMs named in its `Project64.cache`, so the slot's copy of
 that file is deleted then, and it is rebuilt at the next start.
 
 Project64KVE's database (`Project64.rdb`) has no entry for 19XXTE 1.6. One is added, copied
@@ -289,9 +289,10 @@ does not record it. The order of choice is:
 
 1. `--cf` (`run_krec.py`), or a `[paths] cf_table` / `--cf-from` file of values you know;
 2. a `CF1` / `CF2` mention in a nickname or chat line;
-3. otherwise 2.
+3. otherwise the game's default: **2 for J, 1 for NA and 19XXTE 1.6**.
 
-Those mentions are often wrong: `--cf-first two` ignores them on the first try.
+Those mentions are often wrong: `--cf-first two` ignores them on the first try and uses the
+game's default (the name dates from when there was only J).
 
 After a completed playback the session is played again at the other value when the result
 looks wrong: the match lengths are far from what the krec implies (at least two matches and
@@ -377,6 +378,7 @@ Start with `out/<session>/run.log` and `logs/`. `manifest.json` has `status`, `r
 | 6 | Xvfb failed | `logs/xvfb.log` |
 | 7 | slot busy | another run holds `slots/slotN/.lock` |
 | 8 | slot not set up (`error` may say "fetch failed"; `run.log` has the reason) | DLLs built? run `setup_slot.sh` by hand (step 3) and read its message |
+| 8 | the game's ROM is missing from the template or its header is another game's (nothing is removed) | the message in `run.log` names the file |
 | 8 | `NO-DRAWING NOT CONFIRMED` in `error` | the video plugin DLL is old: build it again |
 | 124 | the runner stopped an overdue job | as for 3 |
 | 130 / 143 | interrupted / terminated | |
