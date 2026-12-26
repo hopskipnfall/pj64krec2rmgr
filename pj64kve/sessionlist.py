@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Session lists for the PJ64KVE batch: ids, sources, order.
 
-    sessionlist.py scan ROOT --out part.json [--host HOST] [--user USER]
+    sessionlist.py scan ROOT --out part.json [--rom j|na|te16|all] [--host HOST] [--user USER]
     sessionlist.py merge part.json [part.json ...] --out sessions.json
 
 scan reads every .krec under ROOT (Project64k KRC1, KRC1 uncompressed, KRC0), keeps the readable
-vanilla-J ones that have at least one non-empty values record, and writes their entries plus
+ones of the chosen ROMs (--rom, comma list allowed, default j; see roms.py) that have at least one non-empty values record, and writes their entries plus
 the excluded files with the reason. merge joins the parts, makes the ids unique and orders the
 sessions by recording date (header time, then id). The result is what run_batch.py --sessions
 takes: {"sessions": [entry, ...], "excluded": [...], "totals": {...}}.
@@ -29,10 +29,11 @@ import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.join(_HERE, "..", "pj64k-archive"))
 import convert  # noqa: E402
+import roms  # noqa: E402
 
-VANILLA_J = "Nintendo All-Star! Dairantou Smash Brothers (J)"
 FPS = 60.0
 MIN_CUT_FRAMES = 10000      # a session with shorter records is kept (cut there) only with this many good frames
 ID_RE = re.compile(r"^[0-9a-f]{12}$")
@@ -54,7 +55,7 @@ def iso(stamp):
     return datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def describe(data, filename):
+def describe(data, filename, keys=("j",)):
     """-> (entry or None, reason or None). entry has no source yet."""
     if not data:
         return None, "empty file"
@@ -77,14 +78,15 @@ def describe(data, filename):
         _info, records = convert.parse_pj64k(cdata)
     nonempty = sum(1 for t, rec in records if t == 1 and rec)
     zero = sum(1 for t, rec in records if t == 1 and not rec)
-    if info["game"] != VANILLA_J:
+    profile = roms.profile_for_game(info["game"])
+    if profile is None or profile.key not in keys:
         return None, "other game"
     if not nonempty:
         return None, "no values records"
     entry = {
         "id": session_id(info["layout"], info["stamp"], info["local"], n, filename),
         "file": os.path.basename(filename), "size": len(data),
-        "sha256": hashlib.sha256(data).hexdigest(), "layout": info["layout"],
+        "sha256": hashlib.sha256(data).hexdigest(), "layout": info["layout"], "rom": profile.key,
         "stamp": info["stamp"], "date": iso(info["stamp"]), "local": info["local"], "players": n,
         "frames": nonempty, "zero_frames": zero, "hours": round(nonempty / FPS / 3600, 4),
     }
@@ -93,7 +95,7 @@ def describe(data, filename):
     return entry, None
 
 
-def scan(root, host=None, user=None, only=None):
+def scan(root, host=None, user=None, only=None, keys=("j",)):
     sessions, excluded = [], []
     for dp, _dn, fn in os.walk(root):
         for x in sorted(fn):
@@ -102,7 +104,7 @@ def scan(root, host=None, user=None, only=None):
             p = os.path.join(dp, x)
             with open(p, "rb") as f:
                 data = f.read()
-            e, why = describe(data, x)
+            e, why = describe(data, x, keys)
             if e is None:
                 excluded.append({"file": x, "reason": why, "size": len(data)})
                 continue
@@ -160,6 +162,7 @@ def main(argv=None):
     s = sub.add_parser("scan")
     s.add_argument("root")
     s.add_argument("--out", required=True)
+    s.add_argument("--rom", default="j", help="%s or all, comma separated (default: j)" % ", ".join(roms.PROFILES))
     s.add_argument("--host")
     s.add_argument("--user")
     s.add_argument("--only", help="comma-separated file names or ids: scan just these")
@@ -168,7 +171,11 @@ def main(argv=None):
     m.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "scan":
-        sessions, excluded = scan(a.root, a.host, a.user, set(a.only.split(",")) if a.only else None)
+        try:
+            keys = roms.parse_selection(a.rom)
+        except ValueError as e:
+            ap.error(str(e))
+        sessions, excluded = scan(a.root, a.host, a.user, set(a.only.split(",")) if a.only else None, keys)
         out = {"sessions": sessions, "excluded": excluded}
     else:
         out = merge([json.load(open(p, encoding="utf-8")) for p in a.parts])

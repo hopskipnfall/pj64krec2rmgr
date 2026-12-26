@@ -1,5 +1,6 @@
 """ssb.Recorder + rmgr_write against the smash64 familyVersion 7 spec, on a fake JP RDRAM (fakejp.Sim).
 The same behaviour is checked against the C++ recorder byte for byte in test_cpp_parity.py."""
+import functools
 import os
 import struct
 import sys
@@ -397,6 +398,35 @@ class Format(unittest.TestCase):
         self.assertEqual((r["frames_mine"], r["frames_theirs"]), (len(m0["frames"]),) * 2)
         self.assertEqual((r["countdown_frames_mine"], r["countdown_frames_theirs"]), (len(m0["countdown"]), 0))
         self.assertEqual((r["pause_events_mine"] > 0, r["pause_events_theirs"]), (True, 0))
+
+
+class NaAddresses(unittest.TestCase):
+    def test_na_memory_gives_the_same_matches_as_jp(self):
+        got = []
+        for addrs in (ssb.JP, ssb.NA):
+            sim = fakejp.new_sim(addrs=addrs)
+            sim.setup_match = functools.partial(sim.setup_match, backup_flags=0x21)
+            scenarios.full_session(sim)
+            got.append(sim.rec.matches)
+        jp, na = got
+        self.assertEqual(len(jp), 5)
+        first = jp[0]
+        frames = first["frames"]
+        # the script really exercises what moved between the two sets
+        self.assertTrue(any(i[8] == 1 for f in frames for i in f["items"]))          # an item held
+        self.assertTrue(any(f["haz"] == 3 for f in frames))                          # Whispy
+        self.assertTrue(first["countdown"] and first["pauses"])
+        self.assertEqual(first["settings"]["backup_error_flags"], 0x21)
+        self.assertEqual(na, jp)
+
+    def test_na_set(self):
+        self.assertEqual(
+            (ssb.NA.current_screen, ssb.NA.match_reset_flag, ssb.NA.match_info_ptr, ssb.NA.rng_seed,
+             ssb.NA.gc_common_links, ssb.NA.whispy_status, ssb.NA.whispy_lr, ssb.NA.controller_devices,
+             ssb.NA.pause_player, ssb.NA.backup_error_flags, ssb.NA.item_flags),
+            (0x800A4AD0, 0x800A4AE2, 0x800A50E8, 0x8003B940, 0x800466F0, 0x80131416, 0x8013141A, 0x80045228,
+             0x801317E4, 0x800A4AC2, 0x2CE))
+        self.assertEqual((ssb.JP.current_screen, ssb.JP.item_flags), (ssb.CURRENT_SCREEN, 0x2CA))
 
 
 if __name__ == "__main__":

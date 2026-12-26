@@ -159,7 +159,7 @@ def load_sessions(path):
 CSV_COLS = ["session", "match", "file", "category", "reasons", "unverified", "player_type",
             "heuristic_verdict", "end_reason", "stage", "characters", "frames", "expected_frames",
             "length_diff", "go_basis", "heuristic_signals", "flags", "cheat_mismatch", "cf", "cf_source", "completion",
-            "cf_check", "cf_check_why", "cf_kept", "source_file"]
+            "cf_check", "cf_check_why", "cf_kept", "source_file", "rom"]
 
 
 def _load_json(path):
@@ -196,7 +196,7 @@ def write_manifest_csv(out_root):
             continue
         s = kj["session"]
         chk = s.get("cf_check") or {}
-        base = {"cheat_mismatch": cheat_mismatch(os.path.join(out_root, entry, "sidecar.json")),
+        base = {"rom": s.get("rom") or "", "cheat_mismatch": cheat_mismatch(os.path.join(out_root, entry, "sidecar.json")),
                 "cf": s.get("cf"), "cf_source": s.get("cf_source") or "", "completion": s.get("completion"),
                 "cf_check": chk.get("state") or "", "cf_check_why": chk.get("why") or "",
                 "cf_kept": chk.get("kept_cf") or "",

@@ -42,6 +42,7 @@ import coverage  # noqa: E402
 import localconfig  # noqa: E402
 import names as namesmod  # noqa: E402
 import players  # noqa: E402
+import roms  # noqa: E402
 import tape as tapemod  # noqa: E402
 import verdict  # noqa: E402
 
@@ -493,7 +494,7 @@ def _phase_prepare(a):
     tape_path = os.path.join(a["work"], stem + ".tape")
     ptape, dropped = play_tape(tape, all_drops=a["attempt"] >= 2)
     tapemod.write_tape(ptape, tape_path)
-    return {"stem": stem, "tape_path": tape_path, "frames": tape_frames(tape), "cf": tape.cf,
+    return {"stem": stem, "rom": roms.require(tape.game_name).key, "tape_path": tape_path, "frames": tape_frames(tape), "cf": tape.cf,
             "cf_source": tape.cf_source, "tape_sha": sha256_file(tape_path), "dropped": dropped,
             "events": len(ptape.events),
             "names_log": [[nm.decode("cp932", "replace"), b] for nm, b in zip(an["names"], an["basis"])]}
@@ -598,7 +599,7 @@ def _phase_finish(a):
                 "heuristic_sha256": verdict.heuristic_sha256(),
                 "completion": "completed" if ok else "error", "no_matches": bool(no_matches),
                 "error": None if ok else run["abnormal_detail"],
-                "tape_frames": frames, "slot": slot, "attempt": attempt,
+                "rom": a["rom"], "tape_frames": frames, "slot": slot, "attempt": attempt,
                 "cut": cut_info, "unplayed": unplayed,
                 "source_host": src_rec.get("host"), "source_sha256": raw_sha, "layout": src_rec.get("layout"),
             },
@@ -613,7 +614,9 @@ def _phase_finish(a):
             "session": session_id, "converter_version": CONVERTER_VERSION,
             "source": src_rec, "cut": cut_info,
             "emulator": slot_info.get("emulator"), "plugins": slot_info.get("plugins"),
-            "stub_client": slot_info.get("stub_client"), "rom": slot_info.get("rom"),
+            "stub_client": slot_info.get("stub_client"),
+            "rom": dict(slot_info.get("rom") or {}, profile=a["rom"],
+                        good_name=roms.PROFILES[a["rom"]].good_name),
             "wine": slot_info.get("wine"), "host": slot_info.get("host"),
             "rom_database_counter_factor": slot_info.get("rom_database_counter_factor"),
             "render": manifest.get("render"),
@@ -740,10 +743,10 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
         manifest["trailing_drops_removed"] = dropped
         if keep_tape:
             shutil.copy2(tape_path, os.path.join(sess_dir, stem + ".tape"))
-        log("tape %s: %d frames, cf %d (%s), timeout %.0fs, sha256 %s" % (
-            stem, frames, cf, pre["cf_source"], timeout_s, tape_sha))
+        log("tape %s: rom %s, %d frames, cf %d (%s), timeout %.0fs, sha256 %s" % (
+            stem, pre["rom"], frames, cf, pre["cf_source"], timeout_s, tape_sha))
         log("names: %s" % [tuple(x) for x in pre["names_log"]])
-        manifest.update(stem=stem, frames=frames, cf=cf, cf_source=pre["cf_source"],
+        manifest.update(stem=stem, rom=pre["rom"], frames=frames, cf=cf, cf_source=pre["cf_source"],
                         timeout_s=round(timeout_s), tape_sha256=tape_sha)
 
         # the wait for a tape permit can be long: do not start a playback the batch no longer wants

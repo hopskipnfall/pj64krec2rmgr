@@ -1,7 +1,7 @@
 #!/bin/bash
 # One krec's playback on one slot, as one job (runs on the machine with the emulator).
 #   run_one.sh SLOT_DIR TAPE RUN CF MAX_SECONDS
-# Sets up (or refreshes) the slot, sets the ROM database counter factor, starts from a fresh save
+# Sets up (or refreshes) the slot for the tape's ROM, sets that ROM's database counter factor, starts from a fresh save
 # file, plays the tape through run_playback.sh (limiter on, no screenshots), then writes
 # SLOT/out/RUN/slot_info.json and, when the job runs under a lease tool that sets LEASE_BIN and
 # LEASE_ID, yield_rc ("$LEASE_BIN should-yield $LEASE_ID", 10 = a release was asked).
@@ -45,16 +45,16 @@ echo $$ > "$SLOT/run_one.pid"
 # Always (it is idempotent): creates a new slot, and refreshes the stand-in client, the wrapper
 # plugin and the registry values from the current build, so a slot set up before the wrapper existed
 # is brought up to date.
-run "$HERE/setup_slot.sh" "$SLOT" || { echo "slot setup failed" >&2; exit 8; }
+run "$HERE/setup_slot.sh" "$SLOT" "$TAPE" || { echo "slot setup failed" >&2; exit 8; }
 EMU=$SLOT/emu/Project64KVE
-run python3 "$HERE/set_cf.py" "$EMU/Project64.rdb" "$CF" || exit 8
+run python3 "$HERE/set_cf.py" "$EMU/Project64.rdb" "$CF" "$TAPE" || exit 8
 rm -f "$EMU"/Save/*.sra "$EMU"/Save/*.mpk 2>/dev/null
 export RUN
 run "$HERE/run_playback.sh" "$SLOT" "$TAPE" "$MAX" 0
 RC=$?
 OUT=$SLOT/out/$RUN
 mkdir -p "$OUT"
-run python3 "$HERE/slot_info.py" "$SLOT" > "$OUT/slot_info.json" 2>"$OUT/slot_info.err"
+run python3 "$HERE/slot_info.py" "$SLOT" "$TAPE" > "$OUT/slot_info.json" 2>"$OUT/slot_info.err"
 if [ -n "$LEASE_BIN" ] && [ -n "$LEASE_ID" ]; then
     run "$LEASE_BIN" should-yield "$LEASE_ID" >"$OUT/yield_out" 2>&1
     echo $? > "$OUT/yield_rc"

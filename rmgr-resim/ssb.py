@@ -2,9 +2,11 @@
 and the state machine of Replay::OnFrame() in Source/RMG-Core/Replay.cpp, so a
 frame read here is the same sample the live recorder takes.
 
-All addresses are the JP set (kJpAddrs); struct offsets are shared with US.
+Global addresses come in a JP and an NA set (kJpAddrs, kNaAddrs); struct offsets are shared, except the
+item flags. Everything that reads a global address takes the set and defaults to JP.
 """
 import struct
+from collections import namedtuple
 
 # --- JP absolute addresses -------------------------------------------------
 CURRENT_SCREEN = 0x800A2A90
@@ -39,6 +41,13 @@ PS_TOP_JOINT, PS_PASSIVE, PS_SHIELD, PS_SPECIAL_HIT, PS_KB_RESIST = 0x8E8, 0xADC
 FT_ATTR_MAX_JUMPS = 0x64
 DOBJ_CHILD, DOBJ_X, DOBJ_Y, DOBJ_Z, DOBJ_SX, DOBJ_SY = 0x10, 0x1C, 0x20, 0x24, 0x40, 0x44
 IT_PLAYER, IT_FLAGS_JP, IT_IS_HOLD_MASK, ITEM_NOT_HELD = 0x15, 0x2CA, 0x40, 0xFF
+
+Addresses = namedtuple("Addresses", "current_screen match_reset_flag match_info_ptr rng_seed gc_common_links "
+                       "whispy_status whispy_lr controller_devices pause_player backup_error_flags item_flags")
+JP = Addresses(CURRENT_SCREEN, MATCH_RESET_FLAG, MATCH_INFO_PTR, RNG_SEED, GC_COMMON_LINKS, WHISPY_STATUS,
+               WHISPY_LR, CONTROLLER_DEVICES, PAUSE_PLAYER, BACKUP_ERROR_FLAGS, IT_FLAGS_JP)
+NA = Addresses(0x800A4AD0, 0x800A4AE2, 0x800A50E8, 0x8003B940, 0x800466F0, 0x80131416, 0x8013141A, 0x80045228,
+               0x801317E4, 0x800A4AC2, 0x2CE)
 
 _F = struct.Struct("<f")
 _I = struct.Struct("<I")
@@ -108,8 +117,8 @@ def s8(v):
     return v - 256 if v & 0x80 else v
 
 
-def read_match_info(m):
-    p = m.r32(MATCH_INFO_PTR)
+def read_match_info(m, a=JP):
+    p = m.r32(a.match_info_ptr)
     if not valid_ptr(p):
         return None
     return {
@@ -117,11 +126,11 @@ def read_match_info(m):
         "time_limit": m.r8(p + MI_TIME_LIMIT), "stock_setting": m.r8(p + MI_STOCK_COUNT),
         "damage_ratio": m.r8(p + MI_DAMAGE_RATIO), "item_frequency": m.r8(p + MI_ITEM_FREQ),
         "item_toggles": m.r32(p + MI_ITEM_TOGGLES),
-        "backup_error_flags": m.r8(BACKUP_ERROR_FLAGS),
-        "status": m.r8(p + MI_GAME_STATUS), "was_reset": m.r8(MATCH_RESET_FLAG) != 0,
+        "backup_error_flags": m.r8(a.backup_error_flags),
+        "status": m.r8(p + MI_GAME_STATUS), "was_reset": m.r8(a.match_reset_flag) != 0,
         "teams": m.r8(p + MI_TEAMS) != 0, "handicap_mode": m.r8(p + MI_HANDICAP_MODE),
         "team_attack": m.r8(p + MI_TEAM_ATTACK) != 0,
-        "seed": s32(m.r32(RNG_SEED)),
+        "seed": s32(m.r32(a.rng_seed)),
     }
 
 
@@ -178,15 +187,15 @@ def read_player(m, mp, port):
     return d
 
 
-def read_controller_device(m, port):
+def read_controller_device(m, port, a=JP):
     """Read raw gSYControllerDevices[port] (matches Smash64Memory.cpp ReadControllerDevice)."""
-    base = CONTROLLER_DEVICES + port * SY_CTRL_STRIDE
+    base = a.controller_devices + port * SY_CTRL_STRIDE
     return m.r16(base + SY_CTRL_BTN), s8(m.r8(base + SY_CTRL_SX)), s8(m.r8(base + SY_CTRL_SY))
 
 
-def read_pausing_port(m):
+def read_pausing_port(m, a=JP):
     """sIFCommonBattlePausePlayer (matches Smash64Memory.cpp ReadPausingPort)."""
-    return m.r8(PAUSE_PLAYER)
+    return m.r8(a.pause_player)
 
 
 def has_all_valid_seated_fighters(m, mp):
@@ -203,11 +212,11 @@ def has_all_valid_seated_fighters(m, mp):
     return any_seated
 
 
-def read_items(m):
+def read_items(m, a=JP):
     """Read link 4 (items) & link 5 (weapons) with holderPort, matching Smash64Memory.cpp ReadItemObjects."""
     out = []
     for link in (4, 5):
-        cur = m.r32(GC_COMMON_LINKS + link * 4)
+        cur = m.r32(a.gc_common_links + link * 4)
         for _ in range(32):
             if not valid_ptr(cur):
                 break
@@ -223,7 +232,7 @@ def read_items(m):
                     if valid_ptr(ud):
                         kind = s32(m.r32(ud + 0x0C))
                         if link == 4:
-                            flags = m.r8(ud + IT_FLAGS_JP)
+                            flags = m.r8(ud + a.item_flags)
                             player = m.r8(ud + IT_PLAYER)
                             if (flags & IT_IS_HOLD_MASK) != 0 and player < 4:
                                 holder_port = player
@@ -256,10 +265,10 @@ def write_stage_timers(m, t):
         m.w32(a + 0x10, t[5])
 
 
-def read_hazards(m, stage):
+def read_hazards(m, stage, a=JP):
     if stage == 0x06:
-        blowing = m.r8(WHISPY_STATUS) == 4
-        return (1 if blowing else 0) | (2 if blowing and m.r8(WHISPY_LR) != 0 else 0)
+        blowing = m.r8(a.whispy_status) == 4
+        return (1 if blowing else 0) | (2 if blowing and m.r8(a.whispy_lr) != 0 else 0)
     return 0
 
 
@@ -281,8 +290,9 @@ class Recorder:
     are unchanged by countdown and pause recording.
     """
 
-    def __init__(self, mem, hooks=None):
+    def __init__(self, mem, hooks=None, addrs=JP):
         self.m = mem
+        self.a = addrs
         self.state = "waiting"
         self.matches = []
         self.cur = None
@@ -328,8 +338,8 @@ class Recorder:
         m = self.m
         self.cb_index += 1
         cbn = self.cb_index
-        screen = m.r8(CURRENT_SCREEN)
-        seed_now = m.r32(RNG_SEED)
+        screen = m.r8(self.a.current_screen)
+        seed_now = m.r32(self.a.rng_seed)
         # screen switches are tracked on every callback so the 0x16 capture runs before stage setup
         if screen == SCREEN_VS_MATCH and self.prev_screen is not None and self.prev_screen != SCREEN_VS_MATCH:
             self.pending_scene = (seed_now, self.prev_cb_seed)
@@ -342,7 +352,7 @@ class Recorder:
                 self._finalize(0, cbn)
             self.state = "waiting"
             return
-        mi = read_match_info(m)
+        mi = read_match_info(m, self.a)
         if mi is None:
             return
         if self.state == "waiting":
@@ -398,10 +408,10 @@ class Recorder:
                    ps["hitstun"], ps["action_frame"], pi["combo_hits"], pi["combo_damage"],
                    ps["scale_x"], ps["scale_y"], ps["char_specific"], ps["shield"],
                    ps["special_hit"], ps["kb_resist"])
-            raw_btns, raw_sx, raw_sy = read_controller_device(m, port)
+            raw_btns, raw_sx, raw_sy = read_controller_device(m, port, self.a)
             fr["ports"][port] = (raw_btns, raw_sx, raw_sy, row)
-        fr["items"] = read_items(m)
-        fr["haz"] = read_hazards(m, mi["stage"])
+        fr["items"] = read_items(m, self.a)
+        fr["haz"] = read_hazards(m, mi["stage"], self.a)
         if countdown:
             cur["countdown"].append(fr)
             return
@@ -415,8 +425,8 @@ class Recorder:
         if not cur["frames"]:
             return          # a pause cannot precede GO; nothing is written and the index does not advance
         m = self.m
-        rec = {"index": cur["pause_index"], "pausing_port": read_pausing_port(m),
-               "ports": [read_controller_device(m, port) for port in range(4)]}
+        rec = {"index": cur["pause_index"], "pausing_port": read_pausing_port(m, self.a),
+               "ports": [read_controller_device(m, port, self.a) for port in range(4)]}
         cur["pauses"].setdefault(len(cur["frames"]) - 1, []).append(rec)
         cur["pause_index"] += 1
 

@@ -13,9 +13,11 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple, Union
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.join(_HERE, "..", "pj64k-archive"))
 import convert  # noqa: E402
 import players  # noqa: E402
+import roms  # noqa: E402
 
 MAGIC = b"PJTAPE01"
 EV_VALUES, EV_CHAT, EV_DROP = 1, 3, 4
@@ -59,7 +61,7 @@ def choose_cf(data: bytes, cf: Optional[int] = None):
     """(cf, source). An explicit cf wins; else the counter factor named in a
     nick or chat line (players.cf_hints, the existing pipeline's signal; the
     most often named one wins, the lower on a tie); else the default 2, which
-    the ROM database gives and 690 of the 703 vanilla J sessions used."""
+    the ROM database gives and 690 of the 703 Japanese-ROM sessions used."""
     if cf is not None:
         return cf, "argument"
     hints = players.analyze(data)["cf_hints"]
@@ -83,6 +85,10 @@ def _cheat_size(address):
 def build_tape(krec_bytes: bytes, *, cf: Optional[int] = None,
                names: Optional[List[str]] = None) -> Tape:
     info, records = convert.parse_pj64k(krec_bytes)
+    try:
+        profile = roms.require(info["game"])
+    except ValueError as e:
+        raise convert.ConvertError(str(e))
     cf, cf_source = choose_cf(krec_bytes, cf)
     if not 1 <= cf <= 6:
         raise convert.ConvertError("counter factor %d out of range 1-6" % cf)
@@ -114,7 +120,7 @@ def build_tape(krec_bytes: bytes, *, cf: Optional[int] = None,
                 seen.add((address, value))
                 cheats.append((address, value, _cheat_size(address)))
 
-    return Tape(game_name=info["game"].encode("latin1"), player=info["local"],
+    return Tape(game_name=profile.emulator_name.encode("latin1"), player=info["local"],
                 num_players=info["players"], epoch=info["stamp"], cf=cf,
                 cf_source=cf_source, names=tape_names, cheats=cheats, events=events)
 

@@ -3,6 +3,9 @@
 The `.rmgr` files carry `clientName` "PJ64KVE converter N" (`capture.py` `CONVERTER_VERSION`); the run
 sidecars carry `converter_version` "pj64kve-N" (`run_krec.py`).
 
+The number did not change when NA and 19XXTE 1.6 were added: Japanese-ROM output is the same, and the
+`.rmgr` `goodName` (and the sidecar's `rom`) say which game a file is from.
+
 ## Version 1 (`PJ64KVE converter 1`)
 
 Written before the Python recorder followed the full smash64 familyVersion 7 spec. Compared with version 2
