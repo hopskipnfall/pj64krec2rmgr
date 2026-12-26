@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """What this slot ran with, as JSON on stdout (for sidecar.json). Runs on the machine with the emulator.
 
-  slot_info.py SLOT_DIR
+  slot_info.py SLOT_DIR TAPE
 
-Reads: emulator exe, stand-in kaillera client, wrapper plugin and its forward target, ROM
-database counter factor, selected plugins (registry), the save file after the run, Wine version.
+Reads: emulator exe, stand-in kaillera client, wrapper plugin and its forward target, the
+tape's ROM and its ROM database counter factor, selected plugins (registry), the save file after the run, Wine version.
 """
 import hashlib
 import json
@@ -12,6 +12,9 @@ import os
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import roms  # noqa: E402
 
 
 def sha(path):
@@ -25,7 +28,8 @@ def sha(path):
         return None
 
 
-def main(slot):
+def main(slot, tape):
+    profile = roms.profile_of_tape(tape)
     emu = os.path.join(slot, "emu", "Project64KVE")
     env = dict(os.environ, WINEPREFIX=os.path.join(slot, "pfx32"), WINEARCH="win32",
                WINEDEBUG="-all", LANG="ja_JP.UTF-8")
@@ -43,10 +47,11 @@ def main(slot):
         plugins[name.strip()] = val.strip()
     cf = None
     try:
-        data = open(os.path.join(emu, "Project64.rdb"), "rb").read()
-        i = data.find(b"[67D20729-F696774C-C:4A]")
-        m = re.search(rb"(?m)^Counter Factor=(\d+)", data[i:])
-        cf = int(m.group(1)) if i >= 0 and m else None
+        with open(os.path.join(emu, "Project64.rdb"), "rb") as f:
+            data = f.read()
+        span = roms.section_span(data, profile.section)
+        m = re.search(rb"(?m)^Counter Factor=(\d+)", data[span[0]:span[1]]) if span else None
+        cf = int(m.group(1)) if m else None
     except OSError:
         pass
     fwd = None
@@ -64,8 +69,9 @@ def main(slot):
                                if n.lower().endswith(".dll")} if os.path.isdir(plug_dir) else {}},
         "stub_client": {"sha256": sha(os.path.join(emu, "kailleraclient.dll")),
                         "original_sha256": sha(os.path.join(emu, "kailleraclient.orig.dll"))},
-        "rom": {"sha256": sha(os.path.join(slot, "pfx32", "drive_c", "icons", "Project64k", "rom",
-                                           "Nintendo All-Star! Dairantou Smash Brothers (J) [!].z64"))},
+        "rom": {"profile": profile.key, "file": profile.rom_file, "good_name": profile.good_name,
+                "sha256": sha(os.path.join(slot, "pfx32", "drive_c", "icons", "Project64k", "rom",
+                                           profile.rom_file))},
         "rom_database_counter_factor": cf,
         "save_file": {"name": "Kaillera.sra", "sha256_after_run": sha(os.path.join(emu, "Save", "Kaillera.sra")),
                       "start_state": "deleted before the run (the emulator starts from a fresh save)"},
@@ -76,4 +82,4 @@ def main(slot):
 
 
 if __name__ == "__main__":
-    main(os.path.abspath(sys.argv[1]))
+    main(os.path.abspath(sys.argv[1]), sys.argv[2])

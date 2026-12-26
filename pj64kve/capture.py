@@ -22,15 +22,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for d in (HERE, os.path.join(HERE, "..", "rmgr-resim"), os.path.join(HERE, "..", "pj64k-archive")):
     sys.path.insert(0, os.path.abspath(d))
 import rmgr_write  # noqa: E402
+import roms  # noqa: E402
 import ssb  # noqa: E402
 import tape as tapemod  # noqa: E402
 
 CONVERTER_VERSION = "2"
-GOOD_NAME = "Nintendo All-Star! Dairantou Smash Brothers (J) [!]"
 # the plugins PJ64KVE ran (the wrapper forwards to Jabo), as SessionSettings ids: no file extension
 GFX_PLUGIN = "Jabo_Direct3D7"
 RSP_PLUGIN = "RSP"
-ONE_SHOT_ADDRESSES = {0x0A2A90}
 
 # ring.h
 RING_MAGIC = 0x47524A50
@@ -106,6 +105,8 @@ class Capture:
 
     def __init__(self, tape, out_dir, name, log=None):
         self.tape = tape
+        self.rom = roms.require(tape.game_name)
+        self.addrs = getattr(ssb, self.rom.addresses)
         self.out_dir = out_dir
         self.name = name
         self.log = log or (lambda s: None)
@@ -122,14 +123,14 @@ class Capture:
         self.cheats = [(0, a, v) for a, v, size in tape.cheats if size]
         # Validation: does every decoded cheat's target hold its value while a match is recorded?
         # Per tape cheat: frames held / not held / garbled (type byte not 0x80/0x81, nothing applied).
-        # Codes that are one-shot host commands, not standing cheats: 800A2A90 writes the current screen id.
+        # Codes that are one-shot host commands, not standing cheats: the one that writes the current screen id.
         # Not checked, reported as one_shot.
         self.cheat_check = [{"address": "%08X" % a, "value": "%04X" % v, "size": size,
-                             "held": 0, "not_held": 0, "garbled": 0, "one_shot": (a & 0xFFFFFF) in ONE_SHOT_ADDRESSES,
+                             "held": 0, "not_held": 0, "garbled": 0, "one_shot": (a & 0xFFFFFF) == self.rom.one_shot,
                              "one_shot_frames": 0} for a, v, size in tape.cheats]
         self.session_settings = {
             "count_per_op": tape.cf, "count_per_op_denom_pot": 0, "si_dma_duration": 2304,
-            "expansion_pak": 1, "save_type": 2, "randomize_interrupt": 0, "save_loading_disabled": 1,
+            "expansion_pak": int(self.rom.rdram_size != 4), "save_type": 2, "randomize_interrupt": 0, "save_loading_disabled": 1,
             "gfx_plugin": GFX_PLUGIN, "rsp_plugin": RSP_PLUGIN,
         }
         self.client_name = "PJ64KVE converter " + CONVERTER_VERSION
@@ -141,7 +142,7 @@ class Capture:
         open_idx = match.get("open_idx", 0)
         base = self.tape.epoch
         return {
-            "good_name": GOOD_NAME,
+            "good_name": self.rom.good_name,
             "client_name": self.client_name,
             "recorded_at_ms": base * 1000 + round(open_idx * 1000.0 / 60.0) if base else 0,
             "player_names": self.names,
@@ -180,7 +181,7 @@ class Capture:
         self.stub_frame = stub_frame
         self.frames += 1
         if self.rec is None:
-            self.rec = ssb.Recorder(mem, {"on_open": self._on_open, "on_close": self._on_close})
+            self.rec = ssb.Recorder(mem, {"on_open": self._on_open, "on_close": self._on_close}, self.addrs)
         self.rec.m = mem
         self.rec.on_frame()
         if self.rec.state == "recording":
@@ -209,12 +210,12 @@ class RingStalled(Exception):
     pass
 
 
-def trace_slot(out, ring, i, every):
+def trace_slot(out, ring, i, every, addrs):
     """Test only (PJ64KVE_TRACE=N): one line per frame the emulator published, with a hash of all
     of RDRAM on every Nth, to compare two playbacks that may record no match."""
     seq, stub_frame, finished, _ = ring.slot_header(i)
     m = ring.mem(i)
-    line = "%d\t%d\t%d\t%d\t%08x" % (seq, stub_frame, finished, m.r8(ssb.CURRENT_SCREEN), m.r32(ssb.RNG_SEED))
+    line = "%d\t%d\t%d\t%d\t%08x" % (seq, stub_frame, finished, m.r8(addrs.current_screen), m.r32(addrs.rng_seed))
     if seq % every == 0:
         o = ring.slot_off(i) + 4096
         line += "\t" + hashlib.sha256(ring.view[o:o + RING_RDRAM]).hexdigest()
@@ -239,7 +240,7 @@ def consume(ring, cap, idle_sleep=0.001, idle_timeout=None, parent_pid=None, tra
             if finished:
                 saw_finished = True
             if trace:
-                trace_slot(trace[0], ring, cons, trace[1])
+                trace_slot(trace[0], ring, cons, trace[1], cap.addrs)
             # the tape's end slot is still a real VI frame: like rewind_export, run the recorder on
             # it, then finalize at end of stream
             # feed the recorder up to and including the first slot at the tape's last frame index;
@@ -291,8 +292,8 @@ def main(argv=None):
     try:
         tape = tapemod.read_tape(args.tape)
         ring = Ring(args.ring, args.slots, create=True)
-        log("ring %s created: %d slots; tape cf=%d epoch=%d cheats=%d names=%s" % (
-            args.ring, ring.n, tape.cf, tape.epoch, len(tape.cheats), [n.hex() for n in tape.names]))
+        log("rom %s; ring %s created: %d slots; tape cf=%d epoch=%d cheats=%d names=%s" % (
+            roms.require(tape.game_name).key, args.ring, ring.n, tape.cf, tape.epoch, len(tape.cheats), [n.hex() for n in tape.names]))
         cap = Capture(tape, args.out, args.name, log)
         trace, every = None, int(os.environ.get("PJ64KVE_TRACE") or 0)
         if every > 0:       # beside the run's other logs, which the runner keeps

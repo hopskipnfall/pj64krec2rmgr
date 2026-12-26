@@ -130,6 +130,7 @@ class CfFileTests(unittest.TestCase):
             os.makedirs(scripts)
             for f in ("run_one.sh", "set_cf.py"):
                 shutil.copy(os.path.join(slot_src, f), scripts)
+            shutil.copy(os.path.join(HERE, "roms.py"), tmp)           # set_cf.py imports it from one level up
             # fake collaborators: playback just records what the rdb said, slot_info does nothing
             open(os.path.join(scripts, "run_playback.sh"), "w").write(
                 '#!/bin/bash\ngrep -a -A8 "67D20729" "$1/emu/Project64KVE/Project64.rdb" | grep -a "Counter Factor" > "$1/seen_cf"\n'
@@ -147,7 +148,7 @@ class CfFileTests(unittest.TestCase):
                    b"Counter Factor=2\r\nSave Type=First\r\n\r\n[NEXT]\r\nCounter Factor=2\r\n")
             open(os.path.join(emu, "Project64.rdb"), "wb").write(rdb)
             tape = os.path.join(tmp, "x.tape")
-            open(tape, "w").write("t")
+            tapemod.write_tape(tapemod.build_tape(make_pj64k([inp(block(), block())])), tape)
             subprocess.run([os.path.join(scripts, "run_one.sh"), slot, tape, "runA", "1", "600"], check=True,
                            capture_output=True)
             self.assertIn(b"Counter Factor=1", open(os.path.join(slot, "seen_cf"), "rb").read())
@@ -172,6 +173,9 @@ class RunOneTermTests(unittest.TestCase):
             os.makedirs(sc)
             shutil.copy(os.path.join(HERE, "slot", "run_one.sh"), sc)
             shutil.copy(os.path.join(HERE, "slot", "set_cf.py"), sc)
+            shutil.copy(os.path.join(HERE, "roms.py"), tmp)
+            tape = os.path.join(tmp, "t.tape")
+            tapemod.write_tape(tapemod.build_tape(make_pj64k([inp(block(), block())])), tape)
             open(os.path.join(sc, "setup_slot.sh"), "w").write("#!/bin/bash\nexit 0\n")
             open(os.path.join(sc, "slot_info.py"), "w").write("print('{}')\n")
             # a playback that traps TERM like the real one, cleans up slowly, and records it
@@ -185,7 +189,7 @@ class RunOneTermTests(unittest.TestCase):
             os.makedirs(emu)
             open(os.path.join(emu, "Project64.rdb"), "wb").write(
                 b"[67D20729-F696774C-C:4A]\r\nCounter Factor=2\r\n")
-            p = subprocess.Popen([os.path.join(sc, "run_one.sh"), slot, "t.tape", "r", "2", "60"],
+            p = subprocess.Popen([os.path.join(sc, "run_one.sh"), slot, tape, "r", "2", "60"],
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             for _ in range(100):
                 if os.path.exists(os.path.join(slot, "pb.pid")):

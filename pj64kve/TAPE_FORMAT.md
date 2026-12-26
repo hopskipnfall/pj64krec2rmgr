@@ -15,7 +15,7 @@ offset 12+H          events until end of file
 
 | key | value |
 |---|---|
-| `game_name` | hex string of the raw cp932 game name bytes from the krec |
+| `game_name` | hex string of the name the emulator is given to start the game (`emulator_name` in `roms.py`); it says which ROM the tape is for |
 | `player` | the recorder's own player number, from 1 |
 | `num_players` | player count |
 | `epoch` | krec timestamp, Unix seconds (the stamp `convert.output_name` uses) |

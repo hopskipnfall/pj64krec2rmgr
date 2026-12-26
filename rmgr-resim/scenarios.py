@@ -55,7 +55,7 @@ def switch_to_battle(sim, draws=0, seed=None, **setup):
     if seed is not None:
         sim.seed(seed)
     sim.step()
-    s = sim.mem.r32(ssb.RNG_SEED)
+    s = sim.mem.r32(sim.a.rng_seed)
     for _ in range(draws):
         s = ssb.lcg(s)
     sim.seed(s)

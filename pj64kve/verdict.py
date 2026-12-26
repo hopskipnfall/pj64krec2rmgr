@@ -11,7 +11,7 @@ A match is doubtful, never silently passed, when any of these holds:
   failed_reads           the recorder reported a memory-read failure (bad RDRAM layout)
   desync_heuristic       the frozen inspect_signals heuristic calls it desync
   player_drop            a drop record sits inside the match's stretch of the tape
-  invalid_settings       the match's settings are impossible for vanilla J (a stage id that is not a
+  invalid_settings       the match's settings are impossible for the game (a stage id that is not a
                          stage, a seated character that cannot be picked): the recorder read memory
                          that is not a match (seen once: stage 64, all characters 0)
   go_not_aligned         the match's start could not be located on the tape, so its length
@@ -37,6 +37,7 @@ import inspect_extract  # noqa: E402
 import inspect_signals  # noqa: E402
 import rmgr  # noqa: E402
 import tape as tapemod  # noqa: E402
+import roms  # noqa: E402
 
 BLOCK = 24
 SYNC_FLAG = 0x04
@@ -175,7 +176,7 @@ def ports_summary(m):
 
 
 def invalid_settings(settings, slot_types):
-    """Why a match's settings cannot be a vanilla J match, or None. settings: the rmgr settings dict."""
+    """Why a match's settings cannot be a match of the supported ROMs, or None. settings: the rmgr settings dict."""
     if not settings:
         return None
     stage = settings.get("stage")
@@ -229,7 +230,9 @@ def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=
     if go_idx is None:
         reasons.append("go_not_aligned")
     else:
-        expected, mode = check.estimate_match_length(rows, tape.num_players, go_idx)
+        profile = roms.profile_for_game(tape.game_name)
+        hold = {"start_hold": profile.start_hold} if profile and profile.start_hold > 1 else {}
+        expected, mode = check.estimate_match_length(rows, tape.num_players, go_idx, **hold)
         details["expected_frames"] = expected
         details["expected_mode"] = mode
         if expected is not None:
@@ -238,7 +241,7 @@ def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=
             if abs(ld) > LENGTH_MISMATCH_LIMIT:
                 burst = None
                 if ld < 0:
-                    burst = check.start_burst_after_end(rows, tape.num_players, go_idx, frames, expected)
+                    burst = check.start_burst_after_end(rows, tape.num_players, go_idx, frames, expected, **hold)
                 if burst is not None:
                     details["length_recheck"] = {"result": "cleared", "start_burst_frame": burst}
                 else:

@@ -23,8 +23,9 @@ With `PJ64KVE_AUTOSTART=1`, `kailleraInit` starts a thread that:
 
 `PJ64KVE_AUTOSTART=dump` only logs the menu tree.
 
-The registry's `Rom Directory` is set to a folder holding only the one ROM
-(`setup_slot.sh`), so row 0 is that ROM. Passing the ROM on the command line
+The registry's `Rom Directory` is set to the slot's ROM folder (`setup_slot.sh`).
+It may hold several ROMs; row 0 is selected only so that the menu item is enabled,
+and the ROM played is the one named by the tape's game name. Passing the ROM on the command line
 would boot it instead of leaving the list for Start NetPlay.
 
 ## Environment knobs of run_playback.sh

@@ -3,7 +3,10 @@
 # Runs on the machine with the emulator.  Idempotent: re-running refreshes the stub DLL and
 # registry values (ROM directory) but never discards the prefix or emulator copy.
 #
-#   setup_slot.sh SLOT_DIR
+#   setup_slot.sh SLOT_DIR [TAPE]
+#
+# With a TAPE, the ROM of the tape's game is checked by its header and copied from the template if
+# the slot does not have it. Exit 8 when it is missing or wrong (nothing is removed then).
 #
 # Env:  TEMPLATE  the prepared emulator + prefix to copy (default ~/pj64krec2rmgr-template; never
 #                 modified; see README.md)
@@ -12,7 +15,8 @@
 #                 Plugin/ and selected as the video plugin, the originally selected plugin
 #                 becomes its forward target (Plugin/PJ64KVEWrap.fwd)
 set -euo pipefail
-SLOT=${1:?usage: setup_slot.sh SLOT_DIR}
+SLOT=${1:?usage: setup_slot.sh SLOT_DIR [TAPE]}
+TAPE=${2:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 TEMPLATE=${TEMPLATE:-$HOME/pj64krec2rmgr-template}
 STUB_DLL=${STUB_DLL:-$HERE/../stub/build/kailleraclient.dll}
@@ -23,6 +27,28 @@ PFX=$SLOT/pfx32
 [ -f "$STUB_DLL" ] || { echo "missing stub DLL: $STUB_DLL" >&2; exit 1; }
 [ -f "$WRAP_DLL" ] || { echo "missing wrapper plugin: $WRAP_DLL (make -C gfxwrap dll)" >&2; exit 1; }
 [ -d "$TEMPLATE/pfx32" ] && [ -d "$TEMPLATE/emu/Project64KVE" ] || { echo "bad TEMPLATE $TEMPLATE" >&2; exit 1; }
+
+# The tape's ROM, looked at before anything is removed: a slot is never wiped for a ROM that is
+# missing or wrong. A slot to be (re)built gets the template's.
+ROM= ; COPY_ROM=0
+if [ -n "$TAPE" ]; then
+    ROM=$(python3 -I "$HERE/../roms.py" rom-file "$TAPE") || exit 8
+    DEFAULT_ROM=$(python3 -I "$HERE/../roms.py" default-rom-file)
+    ROMS=drive_c/icons/Project64k/rom
+    SRC=$TEMPLATE/pfx32/$ROMS/$ROM
+    if [ -f "$SLOT/.setup-ok" ] && [ -f "$PFX/$ROMS/$ROM" ]; then
+        SRC=$PFX/$ROMS/$ROM
+    elif [ -f "$SRC" ]; then
+        COPY_ROM=1
+    elif [ "$ROM" = "$DEFAULT_ROM" ] && ls "$TEMPLATE"/pfx32/$ROMS/*.z64 >/dev/null 2>&1; then
+        SRC=        # J under a file name of its own: the emulator finds it by its header
+    else
+        echo "setup: ROM missing in the template: $SRC" >&2; exit 8
+    fi
+    if [ -n "$SRC" ]; then
+        python3 -I "$HERE/../roms.py" check-rom "$TAPE" "$SRC" || exit 8
+    fi
+fi
 
 mkdir -p "$SLOT/out"
 # Interrupted earlier setup (no stamp): throw away the half-built parts, rebuild.
@@ -41,6 +67,19 @@ fi
 # Wine prefix (fonts, plugin choices, ROM at the cache path).
 if [ ! -f "$PFX/system.reg" ]; then
     cp -a "$TEMPLATE/pfx32" "$PFX"
+fi
+# A slot made before the template had the tape's ROM gets it now.
+if [ $COPY_ROM = 1 ] && [ ! -f "$PFX/$ROMS/$ROM" ]; then
+    mkdir -p "$PFX/$ROMS"
+    cp "$TEMPLATE/pfx32/$ROMS/$ROM" "$PFX/$ROMS/$ROM.tmp"
+    rm -f "$EMU/Project64.cache"            # before the ROM appears: a kill cannot leave a stale list
+    mv "$PFX/$ROMS/$ROM.tmp" "$PFX/$ROMS/$ROM"
+fi
+# The emulator only knows the ROMs in Project64.cache and does not rescan: without the file it
+# lists the ROM folder again. (set_cf.py drops it too when it adds a database section.)
+if [ -n "$ROM" ] && [ "$ROM" != "$DEFAULT_ROM" ] && [ -f "$EMU/Project64.cache" ] \
+        && ! grep -qaF -- "$ROM" "$EMU/Project64.cache"; then
+    rm -f "$EMU/Project64.cache"
 fi
 # Null audio: a slot-local ALSA config, used via ALSA_CONFIG_PATH by run_playback.sh.
 printf 'pcm.!default { type null }\nctl.!default { type null }\n' > "$SLOT/asound.conf"

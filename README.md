@@ -1,8 +1,15 @@
 # pj64krec2rmgr
 
-Converts **Project64k (PJ64k) `.krec` recordings** of the Japanese Super Smash Bros.
-(Nintendo All-Star! Dairantou Smash Brothers) to `.rmgr` v7 replay files. It is **not**
-a converter for any `.krec`: krecs recorded by RMG-K are not read.
+Converts **Project64k (PJ64k) `.krec` recordings** of Super Smash Bros. to `.rmgr` v7 replay
+files, for these games:
+
+| `--rom` | Game (name in the krec) | ROM file name |
+|---|---|---|
+| `j` | Nintendo All-Star! Dairantou Smash Brothers (J) | `Nintendo All-Star! Dairantou Smash Brothers (J) [!].z64` |
+| `na` | Super Smash Bros. (U), the NA release | `Super Smash Bros. (U) [!].z64` |
+| `te16` | 19XXTE 1.6 (made from the NA release) | `19XXTE 1.6.z64` |
+
+It is **not** a converter for any `.krec`: krecs recorded by RMG-K are not read.
 
 If your krecs were recorded by RMG-K, use RMG-K itself: **Netplay > Replays**, select the
 recording, **Export Replays**. That button exists in
@@ -43,7 +50,7 @@ plays the krec again in the emulator it was recorded with, Project64KVE, under W
 
 It does not:
 
-* handle any game but the Japanese ROM above (`[!]` dump);
+* handle any game but the three above;
 * run faster than real time. Netplay forces the emulator's frame limiter on, and turning
   it off changed the game from one run to the next, so a two-hour krec takes about two
   hours;
@@ -67,8 +74,8 @@ committed to this repository.
 * Project64KVE 0.13, which includes the Jabo Direct3D7 plugin. The copy used here has
   `Project64KVE.exe` with SHA-256
   `8bccbb95d1615dfeabf8f91f826140a65c5bdd2e5c2e07da9778e8d0500893d5`.
-* Your Japanese ROM in `.z64` byte order. The one used here has SHA-256
-  `f69fb97addb8eabad5162b86e804749f9f5cd5928e573bd56d984d023063b05a`.
+* Your ROMs in `.z64` byte order, only for the games you have krecs of. The Japanese one used
+  here has SHA-256 `f69fb97addb8eabad5162b86e804749f9f5cd5928e573bd56d984d023063b05a`.
 * Per krec being played at once: 0.25 to 0.35 of a CPU thread and 300 to 370 MiB of memory
   for the emulator, about 70 MiB for the recorder, and roughly 130 MB free in `/dev/shm`.
   With drawing on (`--draw`) the emulator needs from about 1.2 to 2.5 threads.
@@ -147,7 +154,14 @@ unset WINEPREFIX WINEARCH
 ```
 
 Without a display `wineboot` may print `err:ole:...` lines; the steps still worked.
-Keep exactly one ROM in that folder, under exactly that name.
+
+The other games' ROMs go in the same folder, under exactly the file names in the table at the
+top. A slot made before the template had one of them gets it copied over when it is first
+needed, after its header (CRCs and country) has been checked. The emulator only lists the ROMs named in its `Project64.cache`, so the slot's copy of
+that file is deleted then, and it is rebuilt at the next start.
+
+Project64KVE's database (`Project64.rdb`) has no entry for 19XXTE 1.6. One is added, copied
+from the NA entry, **in the slot's copy only**; the template is not changed.
 
 The original setup chose the plugins in the emulator's **Options > Settings** dialog instead
 of with `reg add`. If the first conversion fails, start `Project64KVE_laa.exe` once from the
@@ -219,8 +233,9 @@ python3 pj64kve/sessionlist.py merge part.json --out sessions.json
 python3 pj64kve/run_batch.py --sessions sessions.json --out out --slots 1
 ```
 
-`scan` reads every `.krec` below the folder, keeps the readable Japanese-ROM ones and lists
-the others under `excluded` with the reason. `merge` joins one or more such parts, drops
+`scan` reads every `.krec` below the folder, keeps the readable ones of the games chosen with
+`--rom j|na|te16|all` (a comma list is allowed; default `j`) and lists the others under
+`excluded` with the reason. `merge` joins one or more such parts, drops
 byte-identical duplicates and orders sessions by date.
 
 `--slots N` plays N krecs at once. Each extra one needs its own CPU cores; a slow machine
@@ -255,7 +270,7 @@ out/
 
 These files contain the players' nicknames and chat-derived names. Check before sharing.
 
-`manifest.csv` columns include `category`, `reasons`, `unverified`, `frames`,
+`manifest.csv` columns include `rom`, `category`, `reasons`, `unverified`, `frames`,
 `expected_frames`, `length_diff`, `cf`, `cf_source`, `completion` and `cheat_mismatch`.
 
 * `good`: no check failed.
@@ -274,9 +289,10 @@ does not record it. The order of choice is:
 
 1. `--cf` (`run_krec.py`), or a `[paths] cf_table` / `--cf-from` file of values you know;
 2. a `CF1` / `CF2` mention in a nickname or chat line;
-3. otherwise 2.
+3. otherwise the game's default: **2 for J, 1 for NA and 19XXTE 1.6**.
 
-Those mentions are often wrong: `--cf-first two` ignores them on the first try.
+Those mentions are often wrong: `--cf-first two` ignores them on the first try and uses the
+game's default (the name dates from when there was only J).
 
 After a completed playback the session is played again at the other value when the result
 looks wrong: the match lengths are far from what the krec implies (at least two matches and
@@ -362,6 +378,7 @@ Start with `out/<session>/run.log` and `logs/`. `manifest.json` has `status`, `r
 | 6 | Xvfb failed | `logs/xvfb.log` |
 | 7 | slot busy | another run holds `slots/slotN/.lock` |
 | 8 | slot not set up (`error` may say "fetch failed"; `run.log` has the reason) | DLLs built? run `setup_slot.sh` by hand (step 3) and read its message |
+| 8 | the game's ROM is missing from the template or its header is another game's (nothing is removed) | the message in `run.log` names the file |
 | 8 | `NO-DRAWING NOT CONFIRMED` in `error` | the video plugin DLL is old: build it again |
 | 124 | the runner stopped an overdue job | as for 3 |
 | 130 / 143 | interrupted / terminated | |

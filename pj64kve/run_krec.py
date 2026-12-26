@@ -42,6 +42,7 @@ import coverage  # noqa: E402
 import localconfig  # noqa: E402
 import names as namesmod  # noqa: E402
 import players  # noqa: E402
+import roms  # noqa: E402
 import tape as tapemod  # noqa: E402
 import verdict  # noqa: E402
 
@@ -469,11 +470,14 @@ def _load_tape(a):
     cf_arg = cf_force if cf_force is not None else a["cf_settled"]
     policy_note = None
     if cf_arg is None and a["cf_first"] == "two":
-        # a nick hint is right only about half the time for CF 1 (first batch: 5 of 13), so the
-        # first try is CF 2 unless the mupen archive settled it; the retry covers a wrong guess
-        hint_cf, hint_src = tapemod.choose_cf(data)
-        if hint_src.startswith("nick/chat hint") and hint_cf != 2:
-            cf_arg, policy_note = 2, "cf2 first, nick/chat hint ignored (%s)" % hint_src
+        # on J a nick hint of CF 1 is right only about half the time (first batch: 5 of 13), so the
+        # first try is the ROM's default unless the mupen archive settled it; the retry covers a
+        # wrong guess. An unknown game is left to build_tape to refuse.
+        profile = roms.profile_for_game(convert.parse_pj64k(data)[0]["game"])
+        hint_cf, hint_src = tapemod.choose_cf(data) if profile else (None, "")
+        if hint_src.startswith("nick/chat hint") and hint_cf != profile.default_cf:
+            cf_arg = profile.default_cf
+            policy_note = "cf%d first, nick/chat hint ignored (%s)" % (cf_arg, hint_src)
     tape = tapemod.build_tape(data, cf=cf_arg)
     if policy_note:
         tape.cf_source = policy_note
@@ -493,7 +497,7 @@ def _phase_prepare(a):
     tape_path = os.path.join(a["work"], stem + ".tape")
     ptape, dropped = play_tape(tape, all_drops=a["attempt"] >= 2)
     tapemod.write_tape(ptape, tape_path)
-    return {"stem": stem, "tape_path": tape_path, "frames": tape_frames(tape), "cf": tape.cf,
+    return {"stem": stem, "rom": roms.require(tape.game_name).key, "tape_path": tape_path, "frames": tape_frames(tape), "cf": tape.cf,
             "cf_source": tape.cf_source, "tape_sha": sha256_file(tape_path), "dropped": dropped,
             "events": len(ptape.events),
             "names_log": [[nm.decode("cp932", "replace"), b] for nm, b in zip(an["names"], an["basis"])]}
@@ -598,7 +602,7 @@ def _phase_finish(a):
                 "heuristic_sha256": verdict.heuristic_sha256(),
                 "completion": "completed" if ok else "error", "no_matches": bool(no_matches),
                 "error": None if ok else run["abnormal_detail"],
-                "tape_frames": frames, "slot": slot, "attempt": attempt,
+                "rom": a["rom"], "tape_frames": frames, "slot": slot, "attempt": attempt,
                 "cut": cut_info, "unplayed": unplayed,
                 "source_host": src_rec.get("host"), "source_sha256": raw_sha, "layout": src_rec.get("layout"),
             },
@@ -613,7 +617,9 @@ def _phase_finish(a):
             "session": session_id, "converter_version": CONVERTER_VERSION,
             "source": src_rec, "cut": cut_info,
             "emulator": slot_info.get("emulator"), "plugins": slot_info.get("plugins"),
-            "stub_client": slot_info.get("stub_client"), "rom": slot_info.get("rom"),
+            "stub_client": slot_info.get("stub_client"),
+            "rom": dict(slot_info.get("rom") or {}, profile=a["rom"],
+                        good_name=roms.PROFILES[a["rom"]].good_name),
             "wine": slot_info.get("wine"), "host": slot_info.get("host"),
             "rom_database_counter_factor": slot_info.get("rom_database_counter_factor"),
             "render": manifest.get("render"),
@@ -740,10 +746,10 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
         manifest["trailing_drops_removed"] = dropped
         if keep_tape:
             shutil.copy2(tape_path, os.path.join(sess_dir, stem + ".tape"))
-        log("tape %s: %d frames, cf %d (%s), timeout %.0fs, sha256 %s" % (
-            stem, frames, cf, pre["cf_source"], timeout_s, tape_sha))
+        log("tape %s: rom %s, %d frames, cf %d (%s), timeout %.0fs, sha256 %s" % (
+            stem, pre["rom"], frames, cf, pre["cf_source"], timeout_s, tape_sha))
         log("names: %s" % [tuple(x) for x in pre["names_log"]])
-        manifest.update(stem=stem, frames=frames, cf=cf, cf_source=pre["cf_source"],
+        manifest.update(stem=stem, rom=pre["rom"], frames=frames, cf=cf, cf_source=pre["cf_source"],
                         timeout_s=round(timeout_s), tape_sha256=tape_sha)
 
         # the wait for a tape permit can be long: do not start a playback the batch no longer wants
@@ -1038,8 +1044,8 @@ def run_krec(session_id, slot, out_dir, timeout_s=None, *, draw=None, launcher=N
     pass's files left in place and a cf_retry_pending.json: the next run_krec of the session resumes
     at the second pass. cf_force plays the session at that counter factor only (the batch's third
     attempt after two errors) and, when the session folder holds the errored pass at the other
-    counter factor, plays beside it and replaces it only with strictly more good matches. cf_first: "hint" (the nick/chat hint, else 2) or "two" (2 unless the
-    mupen archive says otherwise). should_stop(): checked before each playback and between the passes."""
+    counter factor, plays beside it and replaces it only with strictly more good matches. cf_first: "hint" (the nick/chat hint, else the ROM's
+    default: 2 for J, 1 for NA and 19XXTE) or "two" (that default unless the mupen archive says otherwise). should_stop(): checked before each playback and between the passes."""
     t0 = time.time()
     sess_dir = os.path.join(out_dir, session_id)
     os.makedirs(sess_dir, exist_ok=True)
@@ -1259,7 +1265,8 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--timeout", type=float, default=None, help="playback limit in seconds (default: from the length)")
     ap.add_argument("--src-dir", default=DEFAULT_SRC_DIR, help="where a session id is looked up")
-    ap.add_argument("--cf", type=int, choices=range(1, 7), help="play at this counter factor")
+    ap.add_argument("--cf", type=int, choices=range(1, 7),
+                    help="play at this counter factor (default: nick/chat hint, else 2 for J and 1 for NA, 19XXTE)")
     ap.add_argument("--cf-from", default=DEFAULT_CF_STATE, help="JSON-lines table of known counter factors")
     ap.add_argument("--class", dest="klass", default=DEFAULT_CLASS, help="job class for the lease tool")
     ap.add_argument("--sync", action="store_true",
@@ -1269,7 +1276,9 @@ def main(argv=None):
     ap.add_argument("--list", help="sessions.json: take the krec's source from its entry")
     ap.add_argument("--no-keep-krec", action="store_true", help="do not copy the krec into the output")
     ap.add_argument("--keep-tape", action="store_true", help="copy the tape into the output")
-    ap.add_argument("--cf-first", choices=("hint", "two"), default="hint")
+    ap.add_argument("--cf-first", choices=("hint", "two"), default="hint",
+                    help="first counter factor: the nick/chat hint (default), or with 'two' the ROM's default "
+                         "(2 for J, 1 for NA and 19XXTE) whatever the hint says")
     ap.add_argument("--cf-retry", action="store_true", help="replay once at the other counter factor when it looks wrong")
     a = ap.parse_args(argv)
     print("config: %s" % localconfig.describe(), file=sys.stderr)
@@ -1281,7 +1290,7 @@ def main(argv=None):
         import sessionlist
         try:
             with open(a.krec, "rb") as f:
-                entry, why = sessionlist.describe(f.read(), os.path.basename(a.krec))
+                entry, why = sessionlist.describe(f.read(), os.path.basename(a.krec), tuple(roms.PROFILES))
         except OSError as e:
             entry, why = None, str(e)
         if entry is None:

@@ -159,7 +159,7 @@ def load_sessions(path):
 CSV_COLS = ["session", "match", "file", "category", "reasons", "unverified", "player_type",
             "heuristic_verdict", "end_reason", "stage", "characters", "frames", "expected_frames",
             "length_diff", "go_basis", "heuristic_signals", "flags", "cheat_mismatch", "cf", "cf_source", "completion",
-            "cf_check", "cf_check_why", "cf_kept", "source_file"]
+            "cf_check", "cf_check_why", "cf_kept", "source_file", "rom"]
 
 
 def _load_json(path):
@@ -196,7 +196,7 @@ def write_manifest_csv(out_root):
             continue
         s = kj["session"]
         chk = s.get("cf_check") or {}
-        base = {"cheat_mismatch": cheat_mismatch(os.path.join(out_root, entry, "sidecar.json")),
+        base = {"rom": s.get("rom") or "", "cheat_mismatch": cheat_mismatch(os.path.join(out_root, entry, "sidecar.json")),
                 "cf": s.get("cf"), "cf_source": s.get("cf_source") or "", "completion": s.get("completion"),
                 "cf_check": chk.get("state") or "", "cf_check_why": chk.get("why") or "",
                 "cf_kept": chk.get("kept_cf") or "",
@@ -891,8 +891,8 @@ def main(argv=None):
     ap.add_argument("--no-cf-retry", action="store_true",
                     help="never replay at the other counter factor, even when the first pass looks wrong")
     ap.add_argument("--cf-first", choices=("hint", "two"), default="hint",
-                    help="first counter factor to try: the nick/chat hint (default) or 2 unless the --cf-from "
-                         "table says otherwise")
+                    help="first counter factor to try: the nick/chat hint (default), or with 'two' the ROM's "
+                         "default (2 for J, 1 for NA and 19XXTE) unless the --cf-from table says otherwise")
     ap.add_argument("--min-free-gb", type=float, default=1.5,
                     help="start no new krec while the output filesystem has less free space (0 = off)")
     a = ap.parse_args(argv)

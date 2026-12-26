@@ -3,7 +3,7 @@ same frame sequence to the C++ recorder (test_cpp_parity.py).
 
 Sim logs every write as an op, so one script can be replayed into the C++ harness
 (cpp_parity/harness.cpp reads it as text: "w8 ADDR VAL", "w32 ADDR VAL", "step NOW", "stop").
-Layout (JP addresses; struct offsets are shared with NA):
+Layout (JP addresses unless an NA address set is given; struct offsets are shared):
   match info   MI = 0x80200000, port slot structs at +0x20 + 0x74*port
   fighter GObj 0x80210000 + 0x100*port, FTStruct 0x80220000 + 0x1000*port
   item nodes   0x80240000 + 0x200*i (their DObj at +0x100, their ITStruct/WPStruct at +0x180)
@@ -22,7 +22,8 @@ ITEM_NODE = 0x80240000
 
 
 class Sim:
-    def __init__(self):
+    def __init__(self, addrs=ssb.JP):
+        self.a = addrs
         self.mem = ssb.Mem([0] * (0x800000 // 4))
         self.ops = []
         self.rec = None
@@ -49,20 +50,20 @@ class Sim:
 
     # ---- game state ----
     def screen(self, s):
-        self.w8(ssb.CURRENT_SCREEN, s)
+        self.w8(self.a.current_screen, s)
 
     def seed(self, s):
-        self.w32(ssb.RNG_SEED, s)
+        self.w32(self.a.rng_seed, s)
 
     def status(self, st):
         self.w8(MI + ssb.MI_GAME_STATUS, st)
 
     def reset_flag(self, v):
-        self.w8(ssb.MATCH_RESET_FLAG, v)
+        self.w8(self.a.match_reset_flag, v)
 
     def setup_match(self, stage=6, slots=(0, 1, 2, 2), chars=(1, 9, 0, 0), handicap=(0, 0, 0, 0),
                     cpu=(0, 0, 0, 0), teams=0, stocks=3, backup_flags=0, item_toggles=0x1234):
-        self.w32(ssb.MATCH_INFO_PTR, MI)
+        self.w32(self.a.match_info_ptr, MI)
         self.w8(MI + ssb.MI_STAGE_ID, stage)
         self.w8(MI + ssb.MI_TEAMS, teams)
         self.w8(MI + ssb.MI_GAME_TYPE, 2)
@@ -73,7 +74,7 @@ class Sim:
         self.w8(MI + ssb.MI_DAMAGE_RATIO, 100)
         self.w32(MI + ssb.MI_ITEM_TOGGLES, item_toggles)
         self.w8(MI + ssb.MI_ITEM_FREQ, 3)
-        self.w8(ssb.BACKUP_ERROR_FLAGS, backup_flags)
+        self.w8(self.a.backup_error_flags, backup_flags)
         for p in range(4):
             b = MI + ssb.MI_PORT_BASE + p * ssb.MI_PORT_STRIDE
             self.w8(b + ssb.PORT_CPU_LEVEL, cpu[p])
@@ -123,18 +124,18 @@ class Sim:
         self.wf(POS + 0x10 * port + 4, 3.5 + n)
 
     def pad(self, port, buttons, sx, sy):
-        base = ssb.CONTROLLER_DEVICES + port * ssb.SY_CTRL_STRIDE
+        base = self.a.controller_devices + port * ssb.SY_CTRL_STRIDE
         self.w16(base + ssb.SY_CTRL_BTN, buttons)
         self.w8(base + ssb.SY_CTRL_SX, sx)
         self.w8(base + ssb.SY_CTRL_SY, sy)
 
     def pausing_port(self, p):
-        self.w8(ssb.PAUSE_PLAYER, p)
+        self.w8(self.a.pause_player, p)
 
     def items(self, specs):
         """specs: list of (link 4|5, kind, x, y, z, holder or None). Replaces both lists."""
         for link in (4, 5):
-            self.w32(ssb.GC_COMMON_LINKS + link * 4, 0)
+            self.w32(self.a.gc_common_links + link * 4, 0)
         heads = {4: [], 5: []}
         for i, (link, kind, x, y, z, holder) in enumerate(specs):
             node = ITEM_NODE + 0x200 * i
@@ -148,7 +149,7 @@ class Sim:
             self.wf(dobj + ssb.DOBJ_Z, z)
             self.wf(dobj + ssb.DOBJ_SX, 1.5)
             self.wf(dobj + ssb.DOBJ_SY, 2.5)
-            self.w8(ud + ssb.IT_FLAGS_JP, ssb.IT_IS_HOLD_MASK if holder is not None else 0)
+            self.w8(ud + self.a.item_flags, ssb.IT_IS_HOLD_MASK if holder is not None else 0)
             self.w8(ud + ssb.IT_PLAYER, holder if holder is not None else 0)
             if holder is not None:
                 child = node + 0x140
@@ -160,11 +161,11 @@ class Sim:
             for a, nxt in zip(nodes, nodes[1:] + [0]):
                 self.w32(a + 4, nxt)
             if nodes:
-                self.w32(ssb.GC_COMMON_LINKS + link * 4, nodes[0])
+                self.w32(self.a.gc_common_links + link * 4, nodes[0])
 
     def whispy(self, blowing, right):
-        self.w8(ssb.WHISPY_STATUS, 4 if blowing else 0)
-        self.w8(ssb.WHISPY_LR, 1 if right else 0)
+        self.w8(self.a.whispy_status, 4 if blowing else 0)
+        self.w8(self.a.whispy_lr, 1 if right else 0)
 
     # ---- driving the recorder ----
     def step(self, now=None):
@@ -192,11 +193,11 @@ class Sim:
         return "\n".join(out) + "\n"
 
 
-def new_sim(hooks=None):
-    sim = Sim()
+def new_sim(hooks=None, addrs=ssb.JP):
+    sim = Sim(addrs)
     opened = []
     h = {"on_open": lambda match, mi: opened.append(sim.now)}
     h.update(hooks or {})
-    sim.rec = ssb.Recorder(sim.mem, h)
+    sim.rec = ssb.Recorder(sim.mem, h, addrs)
     sim.opened_at = opened
     return sim

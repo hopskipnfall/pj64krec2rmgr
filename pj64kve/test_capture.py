@@ -22,8 +22,11 @@ PO = 0x80101000          # player object
 PS = 0x80102000          # player struct
 
 
-def fake_tape():
-    return tapemod.Tape(game_name=b"x", player=1, num_players=2, epoch=1738586625, cf=2, cf_source="argument",
+J_NAME = b"Nintendo All-Star! Dairantou Smash Brothers (J)"
+
+
+def fake_tape(game_name=J_NAME):
+    return tapemod.Tape(game_name=game_name, player=1, num_players=2, epoch=1738586625, cf=2, cf_source="argument",
                         names=["甲＠待ち".encode("cp932"), b"", b"", b""],
                         cheats=[(0x810A28F8, 0x0FF0, 2), (0x800A28F7, 0x00FF, 1), (0x12345678, 1, 0)])
 
@@ -49,6 +52,35 @@ def set_match(m, status, stocks=(3, 3), seed=None):
     m.w32(PO + 0x84, PS)
     if seed is not None:
         m.w32(ssb.RNG_SEED, seed)
+
+
+class OtherRoms(unittest.TestCase):
+    def test_na_tapes_are_read_at_na_addresses(self):
+        for game, good in ((b"Super Smash Bros. (U)", b"Super Smash Bros. (U) [!]"), (b"19XXTE 1.6", b"19XX TE 1.6")):
+            tp = fake_tape(game)
+            tp.cheats = [(0x800A4AD0, 0x0010, 1)]
+            with tempfile.TemporaryDirectory() as d:
+                cap = capture.Capture(tp, d, "t")
+                for i, status in enumerate([0, 0] + [1] * 6 + [5], 1):
+                    m = base_mem()
+                    m.w8(ssb.NA.current_screen, 0x16)
+                    set_match(m, status, stocks=(3, -1 if status == 5 else 3))
+                    m.w32(ssb.NA.match_info_ptr, MI)
+                    m.w32(ssb.MATCH_INFO_PTR, 0)
+                    cap.frame(m, i)
+                cap.finish()
+                self.assertEqual(len(cap.files), 1)
+                with open(cap.files[0], "rb") as f:
+                    data = f.read()
+                self.assertEqual(data[0x18:0x58].split(b"\0")[0], good)
+                self.assertTrue(cap.cheat_check[0]["one_shot"])
+                # NA's database section says 4 MB, 19XXTE's 8
+                self.assertEqual(cap.session_settings["expansion_pak"], 0 if game.startswith(b"Super") else 1)
+
+    def test_unknown_game_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, "unsupported game"):
+                capture.Capture(fake_tape(b"x"), d, "t")
 
 
 class FrameLoop(unittest.TestCase):
@@ -79,6 +111,7 @@ class FrameLoop(unittest.TestCase):
             self.assertEqual(data[0x08:0x08 + 7], b"smash64")
             client = data[0x08 + 16 + 64:0x08 + 16 + 64 + 32].split(b"\0")[0]
             self.assertTrue(client.startswith(b"PJ64KVE converter 2"))
+            self.assertEqual(cap.session_settings["expansion_pak"], 1)
             self.assertEqual(len(cap.rec.matches), 1)
             m = cap.rec.matches[0]
             self.assertEqual((m["end"][2], m["frames"]), (40, []))  # written, then the frames are let go

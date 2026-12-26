@@ -951,7 +951,7 @@ def analyze_coherence(m, ports, excused_deaths=None):
 
 
 def start_burst_after_end(records, nplayers, go_rr_idx, end_frame, expected_frames,
-                          max_gap=START_BURST_MAX_GAP, pair_gap=START_BURST_PAIR_GAP):
+                          max_gap=START_BURST_MAX_GAP, pair_gap=START_BURST_PAIR_GAP, start_hold=1):
     """Detect START mashing on the krec tape just after a replay's match end.
 
     ``estimate_match_length`` can overshoot when players keep wiggling sticks after
@@ -959,6 +959,9 @@ def start_burst_after_end(records, nplayers, go_rr_idx, end_frame, expected_fram
     rising edges within ``pair_gap`` frames) shortly after the replay's end and before
     the estimated end means the original match was already over: the replay length is
     right. Returns the replay frame of the first such edge, or None.
+
+    ``start_hold``: frames START must be held to pause (19XXTE: 31). Shorter presses
+    would not have paused a live match, so they are not counted.
     """
     if go_rr_idx is None or expected_frames is None or end_frame >= expected_frames:
         return None
@@ -974,7 +977,9 @@ def start_burst_after_end(records, nplayers, go_rr_idx, end_frame, expected_fram
         r = records[go_rr_idx + f]
         for p in range(nplayers):
             btn = (r[p] >> 16) & 0xFFFF
-            if (btn & 0x1000) and not (prev[p] & 0x1000):
+            if (btn & 0x1000) and not (prev[p] & 0x1000) and (
+                    start_hold == 1 or (go_rr_idx + f + start_hold <= n and all(
+                        records[go_rr_idx + f + k][p] & 0x10000000 for k in range(1, start_hold)))):
                 edges.append(f)
             prev[p] = btn
     edges.sort()
@@ -986,7 +991,7 @@ def start_burst_after_end(records, nplayers, go_rr_idx, end_frame, expected_fram
 
 
 def estimate_match_length(records, nplayers, go_rr_idx,
-                          win=LENGTH_QUIET_WIN, max_stick=LENGTH_QUIET_MAX_STICK):
+                          win=LENGTH_QUIET_WIN, max_stick=LENGTH_QUIET_MAX_STICK, start_hold=1):
     """Estimate a match's true frame length from the krec input tape alone, starting
     at ``go_rr_idx`` (the krec poll index of gameplay frame 0, when status == 1).
 
@@ -997,7 +1002,10 @@ def estimate_match_length(records, nplayers, go_rr_idx,
     an estimate independent of the match simulation (max |err| = 165 f / 2.75 s on
     all 11 confident calibration matches; median |err| = 41 f / 0.68 s).
 
-    Returns ``(expected_frames, mode)`` where ``mode`` is ``"quiet"`` or ``"eof"``.
+    ``start_hold``: frames START must be held to pause; the pause takes effect on the
+    last of them (19XXTE: 31, vanilla: 1). Unpausing takes a press.
+
+    Returns ``(expected_frames, mode)`` where ``mode`` is ``"quiet"``, ``"abort"`` or ``"eof"``.
     """
     n = len(records)
     if go_rr_idx is None or go_rr_idx < 0 or go_rr_idx >= n:
@@ -1012,6 +1020,10 @@ def estimate_match_length(records, nplayers, go_rr_idx,
     start_e = [0] * m_len
     pause_start = [None] * nplayers
     first_abort = None
+    held = [0] * nplayers       # frames START has been down, going into go_rr_idx
+    for p in range(nplayers):
+        while held[p] < min(start_hold, go_rr_idx) and records[go_rr_idx - 1 - held[p]][p] & 0x10000000:
+            held[p] += 1
     prev = []
     if go_rr_idx > 0:
         r0 = records[go_rr_idx - 1]
@@ -1043,12 +1055,14 @@ def estimate_match_length(records, nplayers, go_rr_idx,
             is_start_edge = bool((btn & 0x1000) and not (pb & 0x1000))
             if is_start_edge:
                 sb = 1
-                if first_abort is None and off >= 20:
-                    ps_at = pause_start[p]
-                    if ps_at is None or off - ps_at > 600:
+            held[p] = held[p] + 1 if btn & 0x1000 else 0
+            if first_abort is None and off >= 20:
+                ps_at = pause_start[p]
+                if ps_at is None or off - ps_at > 600:
+                    if held[p] == start_hold:
                         pause_start[p] = off
-                    elif off - ps_at >= 15:
-                        pause_start[p] = None  # unpaused
+                elif is_start_edge and off - ps_at >= 15:
+                    pause_start[p] = None  # unpaused
             if first_abort is None and pause_start[p] is not None:
                 dt_p = off - pause_start[p]
                 if dt_p > 600:
