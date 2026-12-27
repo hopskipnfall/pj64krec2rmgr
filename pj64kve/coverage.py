@@ -53,7 +53,7 @@ def stretches(active):
 
 
 def measure(rows, num_players, matches):
-    """matches: krec.json's match entries (open_idx, go_idx, frames, expected_frames).
+    """matches: krec.json's match entries (open_idx, go_idx, frames, expected_frames, pauses, length_recheck).
     -> {"gameplay_s", "uncovered_s", "uncovered": [seconds of each uncovered piece of MIN_STRETCH or more]}."""
     found = stretches(active_seconds(rows, num_players)) if num_players >= ACTIVE_PORTS else []
     covered = set()
@@ -63,9 +63,11 @@ def measure(rows, num_players, matches):
             continue
         go = m.get("go_idx") if m.get("go_idx") is not None else opened
         length, expected = m.get("frames") or 0, m.get("expected_frames") or 0
-        if m.get("go_idx") is not None and expected and length - expected > OVERRUN:
+        if m.get("go_idx") is not None and expected and length - expected > OVERRUN \
+                and not m.get("length_recheck"):      # (a cleared length is the match's real one)
             length = expected       # a desynced match that runs on would hide the ones that never showed up
-        end = go + max(length, expected)
+        end = go + max(length, expected) + sum(
+            n for at, n in m.get("pauses") or () if at < max(length, expected))
         covered.update(range(max(0, opened // FPS - MARGIN), end // FPS + MARGIN))
     pieces = []
     for a, b in found:

@@ -5,7 +5,8 @@ classify_match(rmgr_path, tape, match_index) -> {"category": "good"|"doubtful"|"
 
 A match is doubtful, never silently passed, when any of these holds:
   length_mismatch        its length differs from the krec-derived estimate by more than
-                         LENGTH_MISMATCH_LIMIT frames, unless the START test clears it
+                         LENGTH_LONG_LIMIT / LENGTH_SHORT_LIMIT frames, unless the START test (too
+                         short) or the second look at its end (too long) clears it
   no_results_screen      it did not reach a results screen (MatchEnd reason is not "normal")
   abnormal_playback_end  the emulator run ended abnormally (timeout, stall, error marker)
   failed_reads           the recorder reported a memory-read failure (bad RDRAM layout)
@@ -14,8 +15,8 @@ A match is doubtful, never silently passed, when any of these holds:
   invalid_settings       the match's settings are impossible for the game (a stage id that is not a
                          stage, a seated character that cannot be picked): the recorder read memory
                          that is not a match (seen once: stage 64, all characters 0)
-  go_not_aligned         the match's start could not be located on the tape, so its length
-                         could not be checked (a flag, not a pass)
+  go_not_aligned         the match's recorded inputs could not be followed on the tape, so its
+                         length could not be checked (a flag, not a pass)
 A match with a CPU-controlled seat is "skipped". The result also carries "unverified": True when the
 frozen heuristic could not judge the match (not a 2-player match, or under 30 s): its category is not
 changed, but nobody checked it for desync.
@@ -23,7 +24,9 @@ changed, but nobody checked it for desync.
 The match's position on the tape comes from its own recorded inputs: the controller words
 the recorder read from game memory are found again in the tape's values (the same index the
 stand-in client served them at), searching from the time the recorder opened the match (the
-file's recordedAt carries the tape frame, see capture.py build_meta).
+file's recordedAt carries the tape frame, see capture.py build_meta). Paused frames use up tape
+but are not match frames, so the inputs are followed through the whole match and the paused
+stretches are taken out of the tape before its length is estimated.
 """
 import hashlib
 import os
@@ -41,7 +44,15 @@ import roms  # noqa: E402
 
 BLOCK = 24
 SYNC_FLAG = 0x04
-LENGTH_MISMATCH_LIMIT = 600      # 10 s
+LENGTH_LONG_LIMIT = 600          # replay longer than the estimate: 10 s
+LENGTH_SHORT_LIMIT = 1200        # replay shorter: 20 s. The estimate runs on while players still move
+                                 # their sticks after GAME SET; matches 10-20 s short trip the desync
+                                 # heuristic no more often than matches of the right length (1%)
+LONG_RECHECK_MIN = 2700          # too long by 45 s or more: the estimate may have taken players standing
+                                 # still for the end, so look for an end near the replay's own end. On
+                                 # matches with a known end, one also turned up near a made-up end 45 s or
+                                 # more later in 5-10% of cases, but in 44-49% at 15-20 s, so not below this
+LONG_RECHECK_NEAR = 600          # ... within this many frames of it
 MIN_HEURISTIC_FRAMES = 1800      # 30 s: the heuristic was validated on 1v1 matches at least this long
 FROZEN_SHA256_PREFIX = "e7b39e88"
 ALIGN_BACK = 120          # frames before the recorded open index to start the search
@@ -50,6 +61,11 @@ ALIGN_WINDOW = 1200       # match frames compared
 ALIGN_MIN_ACTIVE = 40     # non-neutral frames needed for an unambiguous alignment (a match this short
                           # has nothing to align and nothing to length-check: it is flagged anyway)
 DROP_SLACK = 60
+START_BIT = 0x10000000    # in a tape_words word
+FOLLOW_BLOCK = 30         # match frames compared at a time when following the inputs on the tape
+FOLLOW_MIN_DISTINCT = 5   # different inputs a block needs; stiller blocks fit in too many places
+FOLLOW_MAX_PAUSE = 36000  # longest pause looked for: 10 minutes
+FOLLOW_MIN_SHARE = 0.9    # blocks that must be found
 
 
 def tape_words(tape):
@@ -152,6 +168,94 @@ def _frames(m):
     return max((len(m.states[p]) for p in range(4)), default=0)
 
 
+def follow_inputs(rows, m, start, max_first):
+    """Follow the match's inputs on the tape from about ``start`` -> (go, gaps, why).
+
+    go: tape index of match frame 0. gaps: [(frame, length)]: before that match frame, ``length`` tape
+    rows were not match frames (a pause). go is None when the inputs cannot be followed. The first
+    block may start up to ``max_first`` rows after ``start`` (a pause right after GO)."""
+    cols = _match_words(m)
+    if not cols or not rows:
+        return None, [], "no inputs"
+    ports = sorted(cols)
+    if any(p >= len(rows[0]) for p in ports):
+        ports = [p for p in ports if p < len(rows[0])]
+    nframes = min(len(cols[p]) for p in ports) if ports else 0
+    words = [tuple(cols[p].get(f, 0) for p in ports) for f in range(nframes)]
+    n = len(rows)
+
+    def same(f, d):
+        row = rows[d + f]
+        return all(row[p] == w for p, w in zip(ports, words[f]))
+
+    def fits(f, d):
+        if d + f < 0 or d + f + FOLLOW_BLOCK > n:
+            return False
+        bad = 0
+        for x in range(f, f + FOLLOW_BLOCK):
+            if not same(x, d):
+                bad += 1
+                if bad > 1:
+                    return False
+        return True
+
+    blocks = [f for f in range(0, nframes - FOLLOW_BLOCK + 1, FOLLOW_BLOCK)
+              if len(set(words[f:f + FOLLOW_BLOCK])) >= FOLLOW_MIN_DISTINCT]
+    go = cur = None
+    gaps, found, missed, done = [], 0, 0, 0     # done: frames before this one are placed at cur
+    for f in blocks:
+        lo = max(0, start) if cur is None else cur
+        reach = max_first if cur is None else FOLLOW_MAX_PAUSE
+        d = next((d for d in range(lo, min(lo + reach, n - f - FOLLOW_BLOCK) + 1) if fits(f, d)), None)
+        if d is None:
+            missed += 1
+            if len(blocks) - missed < FOLLOW_MIN_SHARE * len(blocks):
+                break                               # it can only fail now: do not search every block
+            continue
+        found += 1
+        if cur is None:
+            go = d
+        elif d != cur:
+            at = done                               # the pause starts where the old position stops fitting
+            while at < f and same(at, cur):
+                at += 1
+            gaps.append((at, d - cur))
+        cur, done = d, f + FOLLOW_BLOCK
+    why = "inputs followed for %d of %d blocks" % (found, len(blocks))
+    if go is None or found < FOLLOW_MIN_SHARE * len(blocks):
+        return None, [], why
+    return go, gaps, why
+
+
+def without_pauses(rows, go, gaps):
+    """The tape rows with the paused stretches (follow_inputs' gaps) taken out, and with the START
+    presses that began and ended them: one left over would make the next press look like an unpause."""
+    if not gaps:
+        return rows
+    out, pos, shift, cuts = [], 0, 0, []
+    for at, length in gaps:
+        cut = go + at + shift
+        out.extend(rows[pos:cut])
+        cuts.append(len(out))
+        pos, shift = cut + length, shift + length
+    out.extend(rows[pos:])
+    for c in cuts:
+        for step, i in ((-1, c - 1), (1, c)):
+            while 0 <= i < len(out) and any(w & START_BIT for w in out[i]):
+                out[i] = [w & ~START_BIT for w in out[i]]
+                i += step
+    return out
+
+
+def later_end(rows, nports, go, frames, hold):
+    """An end of the match on the tape within LONG_RECHECK_NEAR frames of the replay's own, or None."""
+    skip = max(0, frames - LONG_RECHECK_NEAR)
+    est, mode = check.estimate_match_length(rows, nports, go + skip, **hold)
+    if est is None or mode == "eof" or abs(est + skip - frames) > LONG_RECHECK_NEAR:
+        return None
+    return est + skip
+
+
 def ports_summary(m):
     """Per port: character, whether it had any non-neutral input, stocks, falls, KOs (2p only)."""
     out = []
@@ -221,8 +325,19 @@ def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=
     details["open_idx"] = open_idx
     if go_idx is None:
         go_idx, why = align_go(rows, m, open_idx)
+        gaps = []
+        if go_idx is not None:
+            # the start is known; look for pauses later in the match
+            go2, found, _ = follow_inputs(rows, m, go_idx, 0)
+            if go2 == go_idx:
+                gaps = found
+        elif open_idx is not None:
+            # a pause inside the stretch align_go compares
+            go_idx, gaps, why2 = follow_inputs(rows, m, open_idx, ALIGN_FORWARD + FOLLOW_MAX_PAUSE)
+            why = why2 if go_idx is not None else "%s; %s" % (why, why2)
         details["go_basis"] = why
     else:
+        gaps = []
         details["go_basis"] = "given"
     details["go_idx"] = go_idx
 
@@ -232,18 +347,25 @@ def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=
     else:
         profile = roms.profile_for_game(tape.game_name)
         hold = {"start_hold": profile.start_hold} if profile and profile.start_hold > 1 else {}
-        expected, mode = check.estimate_match_length(rows, tape.num_players, go_idx, **hold)
+        live = without_pauses(rows, go_idx, gaps)
+        if gaps:
+            details["pauses"] = [list(g) for g in gaps]
+        expected, mode = check.estimate_match_length(live, tape.num_players, go_idx, **hold)
         details["expected_frames"] = expected
         details["expected_mode"] = mode
         if expected is not None:
             ld = frames - expected
             details["length_diff"] = ld
-            if abs(ld) > LENGTH_MISMATCH_LIMIT:
-                burst = None
-                if ld < 0:
-                    burst = check.start_burst_after_end(rows, tape.num_players, go_idx, frames, expected, **hold)
+            if ld < -LENGTH_LONG_LIMIT:
+                burst = check.start_burst_after_end(live, tape.num_players, go_idx, frames, expected, **hold)
                 if burst is not None:
                     details["length_recheck"] = {"result": "cleared", "start_burst_frame": burst}
+                elif ld < -LENGTH_SHORT_LIMIT:
+                    reasons.append("length_mismatch")
+            elif ld > LENGTH_LONG_LIMIT:
+                end = later_end(live, tape.num_players, go_idx, frames, hold) if ld >= LONG_RECHECK_MIN else None
+                if end is not None:
+                    details["length_recheck"] = {"result": "cleared", "later_end_frame": end}
                 else:
                     reasons.append("length_mismatch")
 
@@ -280,8 +402,9 @@ def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=
 
     if go_idx is not None:
         drops, _ = tape_markers(tape)
-        end = go_idx + max(frames, 0) + DROP_SLACK
-        hit = [(i, s, nick.decode("cp932", "replace")) for i, s, nick in drops if go_idx <= i <= end]
+        end = go_idx + max(frames, 0) + sum(length for _, length in gaps) + DROP_SLACK
+        begin = go_idx if open_idx is None else min(open_idx, go_idx)    # go_idx can be after an opening pause
+        hit = [(i, s, nick.decode("cp932", "replace")) for i, s, nick in drops if begin <= i <= end]
         if hit:
             reasons.append("player_drop")
             details["drops"] = hit

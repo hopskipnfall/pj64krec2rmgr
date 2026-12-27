@@ -287,7 +287,7 @@ class Verdict(unittest.TestCase):
             self.assertEqual((d["expected_frames"], d["expected_mode"]), (want, "abort"), game)
 
     def test_start_taps_do_not_clear_a_19xxte_length_mismatch(self):
-        rows = quiet_tape([(1100, 0, 1), (1140, 0, 1)], moving=1700)
+        rows = quiet_tape([(1100, 0, 1), (1140, 0, 1)], n=4000, moving=2400)
         self.assertNotIn("length_mismatch", self.classify(J_KREC, rows, 1000)["reasons"])
         self.assertIn("length_mismatch", self.classify("19XXTE 1.6", rows, 1000)["reasons"])
 
