@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Tests for the length check around pauses and players standing still (no private files needed)."""
+import os
+import random
+import sys
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "pj64k-archive")]
+import coverage  # noqa: E402
+import rmgr  # noqa: E402
+import testutil  # noqa: E402
+import verdict  # noqa: E402
+
+START = 0x10000000
+OPEN, GO = 100, 490         # the recorder opens the match 390 frames before GO
+
+
+def word(rnd):
+    return (rnd.randrange(1, 100) << 8) | rnd.randrange(1, 100)
+
+
+class Tape:
+    """The part of tape.Tape that classify_match uses."""
+    num_players = 2
+    game_name = "Nintendo All-Star! Dairantou Smash Brothers"
+    epoch = 1
+    events = ()
+
+
+class Session:
+    """A match of ``frames`` frames and the tape it came from. pauses: {match frame: paused frames}."""
+
+    def __init__(self, frames=6000, pauses=None, still=(), tail_moving=0, record=None, seed=1, late_start=False):
+        rnd = random.Random(seed)
+        self.words = [[0 if any(a <= f < b for a, b in still) else word(rnd) for _ in range(2)] for f in range(frames)]
+        rows = [[0, 0] for _ in range(GO)]
+        for f, w in enumerate(self.words):
+            for i in range((pauses or {}).get(f, 0)):
+                rows.append([START if i in (0, pauses[f] - 1) else 0, 0])
+            rows.append(list(w))
+        rows += [[word(rnd), word(rnd)] for _ in range(tail_moving)]
+        press = (900, 1000) if late_start else (400, 440)
+        rows += [[START if i in press else 0, 0] for i in range(1500)]
+        self.rows = rows
+        self.record = record or frames
+
+    def match(self):
+        n = self.record
+        m = rmgr.parse(testutil.build_rmgr(frames=n))
+        for p in range(2):
+            m.inputs[p] = [(f, (self.words[f][p] >> 16) & 0xFFFF, (self.words[f][p] >> 8) & 0xFF,
+                            self.words[f][p] & 0xFF) for f in range(min(n, len(self.words)))]
+        m.header.recorded_at_ms = 1000 + round(OPEN * 1000 / 60)
+        return m
+
+    def classify(self, drops=()):
+        with mock.patch.object(verdict, "tape_markers", return_value=(list(drops), len(self.rows))):
+            return verdict.classify_match(self.match(), Tape(), 1, rows=self.rows)
+
+
+class Pauses(unittest.TestCase):
+    def check(self, pauses):
+        r = Session(pauses=pauses).classify()
+        d = r["details"]
+        self.assertNotIn("go_not_aligned", r["reasons"], d)
+        self.assertNotIn("length_mismatch", r["reasons"], d)
+        self.assertLess(abs(d["length_diff"]), 120)
+        return d
+
+    def test_no_pause(self):
+        d = self.check({})
+        self.assertEqual(d["go_idx"], GO)
+        self.assertNotIn("pauses", d)
+
+    def test_early_pause_no_longer_hides_the_start(self):
+        d = self.check({300: 500})
+        self.assertEqual((d["go_idx"], d["pauses"]), (GO, [[300, 500]]))
+
+    def test_late_long_pause_is_not_the_end_of_the_match(self):
+        self.assertEqual(self.check({3000: 4000})["pauses"], [[3000, 4000]])
+
+    def test_several_pauses(self):
+        self.assertEqual(self.check({200: 90, 2000: 700, 4511: 41})["pauses"], [[200, 90], [2000, 700], [4511, 41]])
+
+    def test_short_match_with_exactly_a_tenth_of_its_blocks_missed(self):
+        r = Session(frames=301, pauses={135: 500}).classify()
+        self.assertNotIn("go_not_aligned", r["reasons"], r["details"]["go_basis"])
+
+    def test_pause_right_after_go(self):
+        d = self.check({5: 2500})
+        self.assertEqual(d["go_idx"], GO + 2500)
+
+    def test_a_drop_after_a_long_pause_still_counts(self):
+        s = Session(pauses={3000: 4000})
+        self.assertIn("player_drop", s.classify([(GO + 9000, 0, b"x")])["reasons"])
+        self.assertNotIn("player_drop", s.classify([(GO + 10200, 0, b"x")])["reasons"])
+
+    def test_a_drop_during_an_opening_pause_counts(self):
+        for pause in (2500, 4000):
+            s = Session(pauses={5: pause})
+            self.assertIn("player_drop", s.classify([(GO + 1000, 0, b"x")])["reasons"], pause)
+
+    def test_quitting_from_a_second_pause_is_still_seen(self):
+        # START is also down on the last live frame before the first pause; the second pause ends in A+B+Z+R
+        s = Session(pauses={5700: 200}, tail_moving=5000)
+        s.words[5699][0] |= START
+        s.rows[GO + 5699][0] |= START
+        quit_at = GO + 6000 + 200
+        for i in range(100):
+            s.rows[quit_at + i] = [START if i == 0 else 0xE0100000 if i >= 60 else 0, 0]
+        d = s.classify()["details"]
+        self.assertEqual(d["expected_mode"], "abort", d)
+        self.assertLess(abs(d["length_diff"]), 60)
+
+    def test_only_pauses_inside_the_counted_length_cover_tape(self):
+        rnd = random.Random(4)
+        rows = [[word(rnd), word(rnd)] for _ in range(30000)]
+        m = {"open_idx": 0, "go_idx": 0, "frames": 20000, "expected_frames": 6000}
+        self.assertEqual(coverage.measure(rows, 2, [m]), coverage.measure(rows, 2, [dict(m, pauses=[[15000, 9000]])]))
+
+    def test_another_matchs_inputs_are_not_followed(self):
+        s = Session()
+        s.words = Session(seed=2).words
+        self.assertIn("go_not_aligned", s.classify()["reasons"])
+
+    def test_paused_time_counts_as_covered(self):
+        rnd = random.Random(3)
+        rows = [[word(rnd), word(rnd)] for _ in range(12000)]
+        m = {"open_idx": 0, "go_idx": 0, "frames": 6000, "expected_frames": 6000}
+        self.assertGreater(coverage.measure(rows, 2, [m])["uncovered_s"], 60)
+        self.assertEqual(coverage.measure(rows, 2, [dict(m, pauses=[[100, 6000]])])["uncovered_s"], 0)
+
+
+class Lengths(unittest.TestCase):
+    def test_players_standing_still_is_not_the_end(self):
+        r = Session(still=[(1500, 2300)]).classify()
+        self.assertLess(r["details"]["expected_frames"], 1600)
+        self.assertNotIn("length_mismatch", r["reasons"])
+        self.assertEqual(r["details"]["length_recheck"]["result"], "cleared")
+
+    def test_a_replay_that_runs_on_past_the_end_is_flagged(self):
+        s = Session(frames=9000, still=[(3000, 3800)], record=7000)     # 7000 is in the middle of other play
+        self.assertIn("length_mismatch", s.classify()["reasons"])
+
+    def test_18_s_too_short_passes_and_22_s_does_not(self):
+        for tail, flagged in ((1080, False), (1320, True)):
+            r = Session(tail_moving=tail, late_start=True).classify()
+            self.assertLess(abs(r["details"]["length_diff"] + tail), 60)
+            self.assertEqual("length_mismatch" in r["reasons"], flagged, tail)
+
+    def test_missing_tape_row_does_not_search_forever(self):
+        s = Session(frames=9000, tail_moving=60000)
+        del s.rows[GO + 5000]
+        began = time.monotonic()
+        s.classify()
+        self.assertLess(time.monotonic() - began, 20)
+
+    def test_empty_tape(self):
+        self.assertEqual(verdict.follow_inputs([], Session().match(), 0, 0)[0], None)
+
+
+if __name__ == "__main__":
+    unittest.main()

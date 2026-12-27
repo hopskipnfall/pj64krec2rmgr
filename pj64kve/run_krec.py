@@ -451,7 +451,7 @@ def _match_entry(n, fname, res):
         "unverified": bool(res.get("unverified")),
         "onset_region": h.get("onset_region"), "region_start": h.get("region_start"),
         "end_reason": d.get("end_reason"),
-        "length_recheck": d.get("length_recheck"),
+        "length_recheck": d.get("length_recheck"), "pauses": d.get("pauses"),
         "open_idx": d.get("open_idx"), "go_idx": d.get("go_idx"), "go_basis": d.get("go_basis"),
         "drops": d.get("drops"), "ports": d.get("ports"),
     }
@@ -880,8 +880,7 @@ def wrong_cf_suspect(matches):
     """(suspect, detail) from a session's krec.json match entries."""
     ev = [m for m in matches if m["category"] in ("good", "doubtful") and m.get("end_reason") == 1
           and "player_drop" not in (m.get("reasons") or ()) and "go_not_aligned" not in (m.get("reasons") or ())]
-    bad = [m for m in ev if "length_mismatch" in (m.get("reasons") or ())
-           and abs(m.get("length_diff") or 0) >= CF_RULE_LENGTH_DIFF]
+    bad = [m for m in ev if abs(m.get("length_diff") or 0) >= CF_RULE_LENGTH_DIFF and not m.get("length_recheck")]
     detail = "%d of %d length-checked matches are %d+ frames off the krec's length" % (
         len(bad), len(ev), CF_RULE_LENGTH_DIFF)
     suspect = (len(ev) >= CF_RULE_MIN_MATCHES and len(bad) >= CF_RULE_MIN_BAD
