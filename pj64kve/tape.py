@@ -61,7 +61,7 @@ def choose_cf(data: bytes, cf: Optional[int] = None):
     nick or chat line (players.cf_hints, the existing pipeline's signal; the
     most often named one wins, the lower on a tie); else the default of the
     game's profile (roms.py): 2 for J, which the ROM database gives and 690 of
-    the 703 Japanese-ROM sessions used; 1 for NA and 19XXTE 1.6, where real
+    the 703 Japanese-ROM sessions used; 1 for the others, where real
     playbacks ran right at 1 and fell apart at 2."""
     if cf is not None:
         return cf, "argument"

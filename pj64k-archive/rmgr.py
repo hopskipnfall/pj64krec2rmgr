@@ -29,6 +29,8 @@ EV_SETTINGS = 0x08
 EV_RESULT = 0x09
 EV_RNG_SEED = 0x0C
 EV_PAUSE = 0x0D
+EV_REMIX_SETTINGS = 0x0F
+REMIX_HOLD_TO_PAUSE = 1        # index in the first RemixSettings group, the same in every supported version
 
 
 class RmgrError(Exception):
@@ -149,6 +151,7 @@ class Match:
         self.placements = None          # per-port stocks remaining
         self.rng_seeds = []             # (frame, seed) from RngSeed events, familyVersion 3+
         self.unknown_events = {}        # code -> count
+        self.start_hold = None          # Smash Remix: frames START must be held to pause
 
     @property
     def has_state(self):
@@ -308,6 +311,10 @@ def parse(data, path=None):
             m.rng_seeds.append(unpack_from("<ii", ev, pos))
         elif code == EV_PAUSE and size >= 14:
             m.pause_events.append(unpack_from("<iIBHbbB", ev, pos))
+        elif code == EV_REMIX_SETTINGS and size >= 268:
+            kind, total, off = unpack_from("<BxxxII", ev, pos)
+            if kind == 0 and off == 0 and total > REMIX_HOLD_TO_PAUSE:
+                m.start_hold = 31 if unpack_from("<I", ev, pos + 12 + 4 * REMIX_HOLD_TO_PAUSE)[0] else 1
         elif code == EV_RESULT and size >= 4:
             m.placements = list(unpack_from("<4b", ev, pos))
         elif code not in (EV_PAYLOADS, EV_HAZARD, EV_MATCH_START, EV_PAUSE):

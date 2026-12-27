@@ -3,8 +3,10 @@
 The `.rmgr` files carry `clientName` "PJ64KVE converter N" (`capture.py` `CONVERTER_VERSION`); the run
 sidecars carry `converter_version` "pj64kve-N" (`run_krec.py`).
 
-The number did not change when NA and 19XXTE 1.6 were added: Japanese-ROM output is the same, and the
-`.rmgr` `goodName` (and the sidecar's `rom`) say which game a file is from.
+The number did not change when NA, 19XXTE 1.6 and Smash Remix 1.5.2 and 2.0.0 were added: what is recorded of
+the other games is the same, and the `.rmgr` `goodName` (and the sidecar's `rom`) say which game a file is from.
+Files written since Smash Remix was added also declare the `RomPatch` event (0x10) and never contain one, which
+means "played on the ROM as it is". Earlier files do not declare it; theirs was not patched either.
 
 ## Version 1 (`PJ64KVE converter 1`)
 

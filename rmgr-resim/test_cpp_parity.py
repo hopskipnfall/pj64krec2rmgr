@@ -1,8 +1,9 @@
 """The Python recorder (ssb.Recorder + rmgr_write) against the C++ recorder, byte for byte.
 
-Feeds scenarios.full_session() (a synthetic per-frame RDRAM sequence) to both and compares each match's
+Feeds scenarios.full_session() and, for each Smash Remix version, scenarios.remix_session() (synthetic
+per-frame RDRAM sequences) to both and compares each match's
 decompressed event stream and header recordedAt. Needs the recorder's C++ sources (env RMGR_CPP_SRC =
-Source/RMG-Core of a checkout of hopskipnfall/RMG-K at ffb63b62, see README.md) and g++; skipped when
+Source/RMG-Core of a checkout of hopskipnfall/RMG-K at 3aa0fdcb, see README.md) and g++; skipped when
 either is missing. The SessionSettings and player names are fixed to what
 cpp_parity/harness.cpp passes.
 """
@@ -17,6 +18,8 @@ import zlib
 import rmgr_write
 import scenarios
 import fakejp
+import remix
+import ssb
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCES = ("RmgrFormat", "EventBuffer", "RmgrWriter", "Smash64Memory", "Smash64RemixMemory",
@@ -51,12 +54,20 @@ def split_events(raw):
     return out
 
 
-def python_matches():
-    sim = fakejp.new_sim()
-    scenarios.full_session(sim)
+REMIX = {"SmashRemix2.0.1": remix.REMIX_201, "SmashRemix2.0.0": remix.REMIX_200, "SmashRemix1.5.2": remix.REMIX_152}
+
+
+def python_matches(good_name=scenarios.JP_GOOD_NAME):
+    layout = REMIX.get(good_name)
+    if layout:
+        sim = fakejp.new_sim(addrs=ssb.NA, remix_layout=layout)
+        scenarios.remix_session(sim, layout)
+    else:
+        sim = fakejp.new_sim()
+        scenarios.full_session(sim)
     out = []
     for i, m in enumerate(sim.rec.matches):
-        meta = dict(PY_META, recorded_at_ms=sim.opened_at[i])
+        meta = dict(PY_META, recorded_at_ms=sim.opened_at[i], good_name=good_name)
         data = rmgr_write.serialize_rmgr(m, meta)
         out.append((sim.opened_at[i], zlib.decompress(data[152:]), m))
     return sim, out
@@ -82,20 +93,41 @@ class CppParity(unittest.TestCase):
                 build_harness(src, exe)
             except (OSError, subprocess.CalledProcessError) as e:
                 cls._skip("cannot build the C++ harness: %s" % e)
-        cls.sim, cls.py = python_matches()
+        cls.exe = exe
+        cls.py, cls.cpp = cls.both(scenarios.JP_GOOD_NAME)
+
+    @classmethod
+    def both(cls, good_name):
+        sim, py = python_matches(good_name)
         script = os.path.join(cls.tmp, "script.txt")
         with open(script, "w") as f:
-            f.write(cls.sim.script_text())
-        res = subprocess.run([exe, script], check=True, capture_output=True, text=True)
+            f.write(sim.script_text())
+        res = subprocess.run([cls.exe, script, good_name], check=True, capture_output=True, text=True)
         lines = res.stdout.strip().split("\n")
-        cls.cpp = [(int(lines[i].split()[1]), bytes.fromhex(lines[i + 1])) for i in range(0, len(lines), 2)]
+        return py, [(int(lines[i].split()[1]), bytes.fromhex(lines[i + 1])) for i in range(0, len(lines), 2)]
 
     def test_same_number_of_matches(self):
         self.assertEqual(len(self.py), len(self.cpp))
         self.assertEqual(len(self.py), 5)
 
     def test_event_streams_identical(self):
-        for i, ((at_p, raw_p, _), (at_c, raw_c)) in enumerate(zip(self.py, self.cpp)):
+        self.compare(self.py, self.cpp)
+
+    def test_smash_remix_event_streams_identical(self):
+        for name in REMIX:
+            with self.subTest(name):
+                py, cpp = self.both(name)
+                self.assertEqual((len(py), len(cpp)), (4, 4))
+                self.compare(py, cpp)
+                groups = [[(p[0], p[1], int.from_bytes(p[4:8], "little")) for c, p in split_events(raw) if c == 0x0F]
+                          for _, raw, _ in py]
+                self.assertEqual(groups[0], [(0, 0, 79)] * 2 + [(1, 0, 76)] * 2 + [(2, 0, 22)])
+                self.assertEqual({g[1] for g in groups[1]}, {1})         # the rematch: read as it opened
+                self.assertEqual([g for g in groups[2] if g[0] == 0], [(0, 0, 64)])
+                self.assertEqual([g for g in groups[3] if g[0] == 0], [(0, 0, 0)])
+
+    def compare(self, py, cpp):
+        for i, ((at_p, raw_p, _), (at_c, raw_c)) in enumerate(zip(py, cpp)):
             self.assertEqual(at_p, at_c, "match %d recordedAt" % (i + 1))
             if raw_p != raw_c:
                 ep, ec = split_events(raw_p), split_events(raw_c)

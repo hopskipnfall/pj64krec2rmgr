@@ -10,6 +10,7 @@ Layout (JP addresses unless an NA address set is given; struct offsets are share
 """
 import struct
 
+import remix
 import ssb
 
 MI = 0x80200000
@@ -19,6 +20,7 @@ POS = 0x80230000
 ATTR = 0x80238000
 JOINT = 0x80239000
 ITEM_NODE = 0x80240000
+MENU = 0x80600000
 
 
 class Sim:
@@ -167,6 +169,33 @@ class Sim:
         self.w8(self.a.whispy_status, 4 if blowing else 0)
         self.w8(self.a.whispy_lr, 1 if right else 0)
 
+    # ---- Smash Remix ----
+    def remix_settings(self, layout, base=0, lists=(70, 3, 0, 5, 1)):
+        """A different value at every address of the layout, and the five menus as linked lists, each with
+        a title (type 0) and an input (type 11) that carry no value."""
+        words = [layout.extended_item_toggles] + list(layout.toggles) + list(layout.globals_head)
+        words += list(layout.globals_tail[:remix.SALTY_RUNBACK])
+        words += [a + 4 * p for a in layout.css_panels for p in range(4)]
+        for i, a in enumerate(words):
+            if a:
+                self.w32(a, 0x01000100 * (base + 1) + i)
+        for p in range(4):
+            self.w8(layout.stock_count + p, base + 0x10 + p)
+            self.w8(layout.stock_previous + p, 0xF0 + p)
+        self.w32(remix.GLOBAL_FRAME_COUNTER, 0x00ABC000 + base)
+        node = MENU
+        for i, n in enumerate(lists):
+            types = ([0] + [1 + k % 3 for k in range(n)] + [11]) if n else []
+            self.w32(layout.block_head_table + 4 * i, node if types else 0)
+            for k, t in enumerate(types):
+                self.w32(node + remix.ENTRY_TYPE, t)
+                self.w32(node + remix.ENTRY_VALUE, base + 1000 * i + k)
+                self.w32(node + remix.ENTRY_NEXT, node + remix.ENTRY_SIZE if k + 1 < len(types) else 0)
+                node += remix.ENTRY_SIZE
+
+    def salty_runback(self, layout, on):
+        self.w32(layout.globals_tail[remix.SALTY_RUNBACK], 1 if on else 0)
+
     # ---- driving the recorder ----
     def step(self, now=None):
         """One frame callback. now = the epoch-ms the C++ recorder is told (the recordedAt of a match opened here)."""
@@ -193,11 +222,11 @@ class Sim:
         return "\n".join(out) + "\n"
 
 
-def new_sim(hooks=None, addrs=ssb.JP):
+def new_sim(hooks=None, addrs=ssb.JP, remix_layout=None):
     sim = Sim(addrs)
     opened = []
     h = {"on_open": lambda match, mi: opened.append(sim.now)}
     h.update(hooks or {})
-    sim.rec = ssb.Recorder(sim.mem, h, addrs)
+    sim.rec = ssb.Recorder(sim.mem, h, addrs, remix_layout)
     sim.opened_at = opened
     return sim

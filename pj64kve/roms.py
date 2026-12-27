@@ -30,6 +30,8 @@ class Profile:
     start_hold: int = 1             # frames START must be held to pause
     rdram_size: Optional[int] = None    # MB its database section says, where that matters
     copy_of: Optional[str] = None       # profile whose rdb section is copied when the emulator has none
+    remix_layout: Optional[str] = None  # Smash Remix: name of its settings' addresses in rmgr-resim/remix.py
+    max_character: int = 0x0B           # highest character id a player can have
 
 
 _J = "Nintendo All-Star! Dairantou Smash Brothers (J)"
@@ -42,6 +44,13 @@ PROFILES = {p.key: p for p in (
     # 19XXTE pauses on the 31st frame START is held
     Profile("te16", ("19XXTE 1.6",), "19XXTE 1.6", "19XX TE 1.6", "[50BB7AAB-79719420-C:45]", "19XXTE 1.6.z64",
             "NA", 0x0A4AD0, 1, start_hold=31, rdram_size=8, copy_of="na"),
+    # Remix has a Hold To Pause setting, which the .rmgr says (rmgr.Match.start_hold)
+    Profile("remix152", ("SmashRemix1.5.2",), "SmashRemix1.5.2", "SmashRemix1.5.2", "[05BA5CCD-ABB97C1E-C:45]",
+            "SmashRemix1.5.2.z64", "NA", 0x0A4AD0, 1, rdram_size=8, copy_of="na", remix_layout="REMIX_152",
+            max_character=0x59),
+    Profile("remix200", ("SmashRemix2.0.0",), "SmashRemix2.0.0", "SmashRemix2.0.0", "[D68CEFC0-0B81D955-C:45]",
+            "SmashRemix2.0.0.z64", "NA", 0x0A4AD0, 1, rdram_size=8, copy_of="na", remix_layout="REMIX_200",
+            max_character=0x60),
 )}
 
 

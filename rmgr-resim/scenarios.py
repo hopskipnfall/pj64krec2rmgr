@@ -1,5 +1,6 @@
 """Frame scripts for the fake JP RDRAM (fakejp.Sim) shared by test_ssb_recorder.py and test_cpp_parity.py."""
 import fakejp
+import remix
 import ssb
 
 JP_GOOD_NAME = "Nintendo All-Star! Dairantou Smash Brothers (J) [!]"
@@ -155,6 +156,55 @@ def full_session(sim):
     sim.spawn(0)
     sim.spawn(1)
     run_countdown(sim, 3)
+    sim.status(1)
+    run_ongoing(sim, 2)
+    sim.stop()
+
+
+def remix_session(sim, layout):
+    """Smash Remix: a match a Salty Runback cuts short, the rematch it starts on the same screen, one that
+    ends normally after the menus changed, and one with a damaged menu list."""
+    sim.screen(0x1B)
+    sim.seed(77)
+    sim.remix_settings(layout)
+    sim.status(0)
+    sim.step()
+    # ---- match 1: settings from the screen switch, although they change before it opens
+    switch_to_battle(sim, draws=4, stage=0x5A, slots=(0, 0, 2, 2), chars=(0x1D, 0x49, 0, 0))
+    sim.remix_settings(layout, base=1)
+    sim.status(0)
+    sim.spawn(0)
+    sim.spawn(1)
+    run_countdown(sim, 3)
+    sim.status(1)
+    run_ongoing(sim, 4)
+    sim.salty_runback(layout, True)
+    sim.step()
+    # ---- match 2: no screen switch, and the flag stays set
+    sim.status(0)
+    run_countdown(sim, 2)
+    sim.status(1)
+    run_ongoing(sim, 5)
+    sim.status(5)
+    sim.step()
+    sim.screen(0x1B)
+    sim.salty_runback(layout, False)
+    sim.step()
+    # ---- match 3: exactly one full event of toggles
+    sim.remix_settings(layout, base=2, lists=(64, 0, 0, 0, 0))
+    switch_to_battle(sim, draws=2, stage=6, slots=(0, 0, 2, 2), chars=(1, 2, 0, 0))
+    sim.status(1)
+    sim.spawn(0)
+    sim.spawn(1)
+    run_ongoing(sim, 3, whispy={1: (True, False)})
+    sim.status(5)
+    sim.step()
+    sim.screen(0x1B)
+    sim.step()
+    # ---- match 4: a list that runs in a circle
+    head = sim.mem.r32(layout.block_head_table)
+    sim.w32(head + remix.ENTRY_NEXT, head)
+    switch_to_battle(sim, draws=1, stage=6, slots=(0, 0, 2, 2), chars=(1, 2, 0, 0))
     sim.status(1)
     run_ongoing(sim, 2)
     sim.stop()

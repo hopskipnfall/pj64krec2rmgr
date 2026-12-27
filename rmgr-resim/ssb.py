@@ -8,6 +8,8 @@ item flags. Everything that reads a global address takes the set and defaults to
 import struct
 from collections import namedtuple
 
+import remix
+
 # --- JP absolute addresses -------------------------------------------------
 CURRENT_SCREEN = 0x800A2A90
 MATCH_RESET_FLAG = 0x800A2AA2
@@ -285,14 +287,18 @@ class Recorder:
       pauses              {ongoing frame index: [pause record, ...]} for game_status 2/3 frames,
                           record = {"index": pauseIndex, "pausing_port": p, "ports": [(btns, sx, sy) x4]}
       scene_seed, scene_seed_prev   the 0x16 screen-switch capture (u32), absent when no switch was seen
+      remix_settings      Smash Remix only: (captureSource, (toggles, panels, mode globals)), read at that
+                          switch (source 0) or, when none was seen, as the match opened (source 1)
       seed_log, status_log, end, placements, open_cb, mem_ptr
     Consumers that only want the ongoing match keep using frames; len(frames) and every index into it
     are unchanged by countdown and pause recording.
     """
 
-    def __init__(self, mem, hooks=None, addrs=JP):
+    def __init__(self, mem, hooks=None, addrs=JP, remix_layout=None):
         self.m = mem
         self.a = addrs
+        self.remix = remix_layout       # remix.RemixLayout on Smash Remix, which uses the NA addresses
+        self.prev_salty = False
         self.state = "waiting"
         self.matches = []
         self.cur = None
@@ -328,8 +334,18 @@ class Recorder:
                     # FrameTrackState (RngSeed events are derived from each frame's seed by the writer)
                     "countdown_ended": False, "pause_index": 0}
         if self.pending_scene is not None:
-            self.cur["scene_seed"], self.cur["scene_seed_prev"] = self.pending_scene
+            self.cur["scene_seed"], self.cur["scene_seed_prev"], counter, remix_settings = self.pending_scene
+            s["scene_frame_counter"] = counter
             self.pending_scene = None          # one match per 0x16 screen switch
+        else:
+            remix_settings = None
+        if self.remix:
+            s["remix_toggles"] = remix.match_toggles(m, self.remix)
+            s["item_toggles"] |= remix.extended_item_toggles(m, self.remix) << 32
+            self.cur["remix_settings"] = (0, remix_settings) if remix_settings else \
+                (1, remix.read_settings(m, self.remix))
+            # a match a runback started can begin with the flag still set: only a change counts
+            self.prev_salty = remix.salty_runback(m, self.remix)
         self.matches.append(self.cur)
         if "on_open" in self.hooks:
             self.hooks["on_open"](self.cur, mi)
@@ -342,7 +358,9 @@ class Recorder:
         seed_now = m.r32(self.a.rng_seed)
         # screen switches are tracked on every callback so the 0x16 capture runs before stage setup
         if screen == SCREEN_VS_MATCH and self.prev_screen is not None and self.prev_screen != SCREEN_VS_MATCH:
-            self.pending_scene = (seed_now, self.prev_cb_seed)
+            self.pending_scene = (seed_now, self.prev_cb_seed,
+                                  m.r32(remix.GLOBAL_FRAME_COUNTER) if self.remix else 0,
+                                  remix.read_settings(m, self.remix) if self.remix else None)
         elif screen != SCREEN_VS_MATCH:
             self.pending_scene = None
         self.prev_screen = screen
@@ -374,8 +392,12 @@ class Recorder:
         # final stocks as of this callback: finalize(live=False) uses them when the memory behind
         # self.m may have been recycled by the producer (a ring slot) since the last callback
         cur["last_placements"] = self._read_placements(mi["ptr"])
-        # normal end (5) or a pause-menu A+B+R+Z reset (7 with is_reset); 6 and trailing 7 are not recorded
-        if mi["status"] == 5 or (mi["status"] == 7 and mi["was_reset"]):
+        salty = self.remix is not None and remix.salty_runback(m, self.remix)
+        runback = salty and not self.prev_salty
+        self.prev_salty = salty
+        # normal end (5), a pause-menu A+B+R+Z reset (7 with is_reset) or Remix's Salty Runback;
+        # 6 and trailing 7 are not recorded
+        if mi["status"] == 5 or (mi["status"] == 7 and mi["was_reset"]) or runback:
             self._finalize(0 if mi["was_reset"] else 1, cbn)
             self.state = "waiting"
             return
