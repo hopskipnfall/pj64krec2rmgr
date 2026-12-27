@@ -301,6 +301,39 @@ def invalid_settings(settings, slot_types, profile=None):
     return None
 
 
+def clear_quick_rematches(entries):
+    """Clear length_mismatch where the krec's estimate ran on through a quick rematch.
+
+    The estimate ends at the first stretch without stick motion. Players who start the next match at once
+    (Smash Remix's Salty Runback) leave none, so it ends with that next match, or a later one. A match is
+    cleared only if a following match ends where the estimate does, and neither it nor any match up to there
+    shows another sign of trouble (how the playback as a whole ended does not count).
+
+    entries: a session's match entries (run_krec._match_entry), in order; changed in place."""
+    def sound(m, allowed):
+        return (m["category"] != "skipped" and m.get("end_reason") == 1 and m.get("go_idx") is not None
+                and set(m["reasons"]) <= allowed and "desync_possible" not in (m.get("flags") or ()))
+
+    def end_of(m):
+        return m["go_idx"] + m["frames"] + sum(n for _, n in m.get("pauses") or ())
+
+    joined = {"abnormal_playback_end", "length_mismatch"}
+    own = {"abnormal_playback_end"}
+    for i in range(len(entries) - 1, -1, -1):       # last first: a cleared match can vouch for the one before
+        m = entries[i]
+        if "length_mismatch" not in m["reasons"] or not sound(m, joined) or m["length_diff"] >= 0:
+            continue
+        estimated = end_of(m) - m["length_diff"]
+        for later in entries[i + 1:]:
+            if not sound(later, own) or later.get("open_idx") is None or later["open_idx"] >= estimated:
+                break
+            if -LENGTH_SHORT_LIMIT <= end_of(later) - estimated <= LENGTH_LONG_LIMIT:
+                m["reasons"].remove("length_mismatch")
+                m["category"] = "doubtful" if m["reasons"] else "good"
+                m["length_recheck"] = {"result": "cleared", "rematch": later["match"]}
+                break
+
+
 def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=None):
     """Category and reasons for one recorded match.
 

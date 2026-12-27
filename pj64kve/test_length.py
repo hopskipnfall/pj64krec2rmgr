@@ -134,6 +134,64 @@ class Pauses(unittest.TestCase):
         self.assertEqual(coverage.measure(rows, 2, [dict(m, pauses=[[100, 6000]])])["uncovered_s"], 0)
 
 
+class QuickRematches(unittest.TestCase):
+    """The first match's estimate (frames - length_diff) runs on to the end of the match after it."""
+
+    @staticmethod
+    def entries(**second):
+        first = {"match": 1, "category": "doubtful", "reasons": ["length_mismatch"], "flags": [], "end_reason": 1,
+                 "open_idx": 610, "go_idx": 1000, "frames": 5000, "length_diff": -7400, "pauses": None,
+                 "length_recheck": None}
+        nxt = dict(first, match=2, category="good", reasons=[], open_idx=6500, go_idx=6900, frames=6500, length_diff=10)
+        return [first, dict(nxt, **second)]
+
+    def cleared(self, entries):
+        verdict.clear_quick_rematches(entries)
+        return "length_mismatch" not in entries[0]["reasons"]
+
+    def test_cleared_when_the_rematch_ends_where_the_estimate_does(self):
+        e = self.entries()
+        self.assertTrue(self.cleared(e))
+        self.assertEqual((e[0]["category"], e[0]["length_recheck"]), ("good", {"result": "cleared", "rematch": 2}))
+
+    def test_the_end_must_agree(self):
+        for frames, ok in ((5310, True), (5290, False), (7090, True), (7110, False)):     # -1200 to +600
+            self.assertEqual(self.cleared(self.entries(frames=frames)), ok, frames)
+
+    def test_pauses_in_the_rematch_count(self):
+        self.assertTrue(self.cleared(self.entries(frames=4500, pauses=[[100, 2000]])))
+
+    def test_any_sign_of_trouble_in_the_rematch_keeps_it(self):
+        for change in ({"reasons": ["desync_heuristic"], "category": "doubtful"}, {"flags": ["desync_possible"]},
+                       {"reasons": ["length_mismatch"], "category": "doubtful"}, {"category": "skipped"},
+                       {"end_reason": 2}, {"go_idx": None}, {"open_idx": None}, {"open_idx": 13400}):
+            self.assertFalse(self.cleared(self.entries(**change)), change)
+
+    def test_any_other_sign_of_trouble_in_the_match_itself_keeps_it(self):
+        for change in ({"reasons": ["length_mismatch", "desync_heuristic"]}, {"flags": ["desync_possible"]},
+                       {"end_reason": 2}, {"length_diff": 7400}):
+            e = self.entries()
+            e[0].update(change)
+            self.assertFalse(self.cleared(e), change)
+
+    def test_no_later_match(self):
+        self.assertFalse(self.cleared(self.entries()[:1]))
+
+    def test_a_playback_that_ended_badly_stays_doubtful_for_that_only(self):
+        e = self.entries(reasons=["abnormal_playback_end"], category="doubtful")
+        e[0]["reasons"].append("abnormal_playback_end")
+        self.assertTrue(self.cleared(e))
+        self.assertEqual((e[0]["category"], e[0]["reasons"]), ("doubtful", ["abnormal_playback_end"]))
+
+    def test_two_quick_rematches_in_a_row(self):
+        e = self.entries(reasons=["length_mismatch"], category="doubtful", length_diff=-7000)
+        e[0]["length_diff"] = -14400
+        e.append(dict(e[1], match=3, category="good", reasons=[], open_idx=13900, go_idx=14300, frames=6100, length_diff=0))
+        self.assertTrue(self.cleared(e))
+        self.assertEqual([m["category"] for m in e], ["good"] * 3)
+        self.assertEqual(e[0]["length_recheck"]["rematch"], 3)
+
+
 class Lengths(unittest.TestCase):
     def test_players_standing_still_is_not_the_end(self):
         r = Session(still=[(1500, 2300)]).classify()
