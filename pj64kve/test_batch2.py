@@ -137,7 +137,7 @@ class CfRuleTests(unittest.TestCase):
         self.assertTrue(s, why)
         self.assertIn("only length-checked match", why)
         self.assertTrue(rk.wrong_cf_suspect([one, self.m("doubtful", ["no_results_screen"], None, end=0)])[0])
-        # without desync_heuristic, or less than 1000 frames off, one match is not enough
+        # without a sign of a desync, or less than 1000 frames off, one match is not enough
         self.assertFalse(rk.wrong_cf_suspect([self.m("doubtful", ["length_mismatch"], -3812)])[0])
         self.assertFalse(rk.wrong_cf_suspect([self.m("doubtful", ["length_mismatch", "desync_heuristic"], 900)])[0])
 

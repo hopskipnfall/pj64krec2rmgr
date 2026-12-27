@@ -10,7 +10,8 @@ A match is doubtful, never silently passed, when any of these holds:
   no_results_screen      it did not reach a results screen (MatchEnd reason is not "normal")
   abnormal_playback_end  the emulator run ended abnormally (timeout, stall, error marker)
   failed_reads           the recorder reported a memory-read failure (bad RDRAM layout)
-  desync_heuristic       the frozen inspect_signals heuristic calls it desync
+  desync_heuristic       the frozen inspect_signals heuristic calls it desync (two or more signs; a
+                         match with one sign only gets the flag "desync_possible")
   player_drop            a drop record sits inside the match's stretch of the tape
   invalid_settings       the match's settings are impossible for the game (a stage id that is not a
                          stage, a seated character that cannot be picked): the recorder read memory
@@ -54,7 +55,7 @@ LONG_RECHECK_MIN = 2700          # too long by 45 s or more: the estimate may ha
                                  # more later in 5-10% of cases, but in 44-49% at 15-20 s, so not below this
 LONG_RECHECK_NEAR = 600          # ... within this many frames of it
 MIN_HEURISTIC_FRAMES = 1800      # 30 s: the heuristic was validated on 1v1 matches at least this long
-FROZEN_SHA256_PREFIX = "e7b39e88"
+FROZEN_SHA256_PREFIX = "a4cc37b3"
 ALIGN_BACK = 120          # frames before the recorded open index to start the search
 ALIGN_FORWARD = 3000      # ... and how far after it (the countdown is several hundred)
 ALIGN_WINDOW = 1200       # match frames compared
@@ -393,8 +394,10 @@ def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=
         res = inspect_signals.analyse(ev)
         details["heuristic"] = {"verdict": res["verdict"], "signals": res["region_signals"],
                                 "region_start": res["region_start"], "onset_region": res["onset_region"]}
-        if res["verdict"] != "good":
+        if res["verdict"] == "desync":
             reasons.append("desync_heuristic")
+        elif res["verdict"] == "possible":
+            flags.append("desync_possible")
     else:
         details["heuristic"] = {"verdict": "unverified",
                                 "why": "%d ports, %d frames" % (len(ports2), ev["n"])}
