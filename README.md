@@ -172,7 +172,9 @@ needed, after its header (CRCs and country) has been checked. The emulator only 
 that file is deleted then, and it is rebuilt at the next start.
 
 Project64KVE's database (`Project64.rdb`) has no entry for 19XXTE 1.6 or Smash Remix. One is
-added, copied from the NA entry (for Smash Remix with another "Self-modifying code Method"), **in the slot's copy only**; the template is not changed.
+added, copied from the NA entry (for Smash Remix with another "Self-modifying code Method"), **in the slot's copy only**; the template is not changed. The slot's copy of
+the emulator also gets a larger table of compiled code blocks, which long Smash Remix sessions fill
+(`slot/code_table.py`).
 
 The original setup chose the plugins in the emulator's **Options > Settings** dialog instead
 of with `reg add`. If the first conversion fails, start `Project64KVE_laa.exe` once from the

@@ -48,6 +48,7 @@ echo $$ > "$SLOT/run_one.pid"
 run "$HERE/setup_slot.sh" "$SLOT" "$TAPE" || { echo "slot setup failed" >&2; exit 8; }
 EMU=$SLOT/emu/Project64KVE
 run python3 "$HERE/set_cf.py" "$EMU/Project64.rdb" "$CF" "$TAPE" || exit 8
+run python3 "$HERE/code_table.py" "$EMU/Project64KVE_laa.exe" || exit 8
 rm -f "$EMU"/Save/*.sra "$EMU"/Save/*.mpk 2>/dev/null
 export RUN
 run "$HERE/run_playback.sh" "$SLOT" "$TAPE" "$MAX" 0
