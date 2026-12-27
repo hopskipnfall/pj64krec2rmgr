@@ -34,7 +34,9 @@ itself if shorter than 20 s):
   long_quiet_end    region >= LONG_QUIET_FRAMES AND (a death below
                     LONG_PATTERN_PCT in it, or drifting_apart); a quiet end
                     alone is not enough (LONG_NEEDS_PATTERN)
-Verdict = desync if any signal fires in the region, else good.
+Verdict = desync if SIGNS_FOR_DESYNC or more signals fire in the region, possible if fewer do, else
+good. unprovoked_death and double_death count as one, since they are often the same moment: both
+players dying close together. One sign alone is usually just odd play, such as a missed edge guard.
 """
 import json, os, statistics, sys
 
@@ -56,6 +58,8 @@ DOUBLE_DEATH_FRAMES = 300   # double_death: both players die within this, with n
 IN_VERDICT = {"low_damage_death", "away_moves", "bad_grabs", "many_deaths",
               "low_death_share", "unprovoked_death", "early_redeath",
               "double_death", "long_quiet_end"}
+SIGNS_FOR_DESYNC = 2
+SAME_SIGN = {"double_death": "unprovoked_death"}
 NEXT_START_FRAMES = 1200  # "desynced from the very start" = region starts in the first 20 s
 SIGNALS = ["low_damage_death", "away_moves", "bad_grabs", "many_deaths",
            "low_death_share", "unprovoked_death", "early_redeath", "double_death",
@@ -167,7 +171,8 @@ def region_verdict(m, rs, drift):
     sigs = sorted(sigs, key=SIGNALS.index)
     if not sigs:
         return "good", None, []
-    return "desync", first if first is not None else rs, sigs
+    signs = len({SAME_SIGN.get(x, x) for x in sigs})
+    return ("desync" if signs >= SIGNS_FOR_DESYNC else "possible"), first if first is not None else rs, sigs
 
 
 def analyse(m):
@@ -188,7 +193,7 @@ def analyse(m):
     return {
         "n": m["n"], "human": m["y"], "df": m["df"], "windows": ws,
         "region_start": rs, "verdict": verdict,
-        "onset_region": rs if verdict == "desync" else None,
+        "onset_region": rs if verdict != "good" else None,
         "onset_first_fire": first, "region_signals": sigs,
         "region_low_deaths": sum(1 for x in inreg if x["pct"] < LOW_DEATH_PCT),
         "region_zero_deaths": sum(1 for x in inreg if x["pct"] == 0),

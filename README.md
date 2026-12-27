@@ -273,7 +273,8 @@ These files contain the players' nicknames and chat-derived names. Check before 
 `manifest.csv` columns include `rom`, `category`, `reasons`, `unverified`, `frames`,
 `expected_frames`, `length_diff`, `cf`, `cf_source`, `completion` and `cheat_mismatch`.
 
-* `good`: no check failed.
+* `good`: no check failed. `desync_possible` in the `flags` column marks one with a single sign of a
+  desync. That is usually just odd play, but a few real desyncs show no more than that.
 * `doubtful`: see `reasons`: `length_mismatch`, `no_results_screen`, `abnormal_playback_end`,
   `failed_reads`, `desync_heuristic`, `player_drop`, `invalid_settings`, `go_not_aligned`.
 * `skipped`: a match with a computer-controlled player.

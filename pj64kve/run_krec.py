@@ -852,7 +852,7 @@ def _run_once(session_id, slot, out_dir, timeout_s, *, launcher, krec_path, krec
 # estimate. Evidence is only a match that ended normally and could be length-checked (no player
 # drop, aligned). The rule fires on
 #   - at least 2 such matches, at least 2 of them 1000+ frames off, and at least 75% of them; or
-#   - exactly 1 such match that is 1000+ frames off and flagged desync_heuristic.
+#   - exactly 1 such match that is 1000+ frames off and shows any sign of a desync.
 # Measured on the 380 completed sessions of the first batch (played at the counter factor the mupen
 # archive had settled on): see the report in the commit message of the change that added the second
 # clause; the first clause alone fires for 3 (0.8%), all with every match length_mismatch +
@@ -885,9 +885,10 @@ def wrong_cf_suspect(matches):
         len(bad), len(ev), CF_RULE_LENGTH_DIFF)
     suspect = (len(ev) >= CF_RULE_MIN_MATCHES and len(bad) >= CF_RULE_MIN_BAD
                and len(bad) / len(ev) >= CF_RULE_FRACTION)
-    if len(ev) == 1 and bad and "desync_heuristic" in (bad[0].get("reasons") or ()):
+    if len(ev) == 1 and bad and ("desync_heuristic" in (bad[0].get("reasons") or ())
+                                 or "desync_possible" in (bad[0].get("flags") or ())):
         suspect = True
-        detail = "the only length-checked match is %d frames off the krec's length and flagged desync_heuristic" % (
+        detail = "the only length-checked match is %d frames off the krec's length and shows signs of a desync" % (
             abs(bad[0]["length_diff"]))
     return suspect, detail
 
@@ -930,7 +931,7 @@ def cf_assess(matches, *, status="completed", settled=False, retry=True, cf=None
 
 
 def _summary(matches):
-    return [{k: m.get(k) for k in ("match", "category", "reasons", "length_diff", "frames", "end_reason")}
+    return [{k: m.get(k) for k in ("match", "category", "reasons", "flags", "length_diff", "frames", "end_reason")}
             for m in matches]
 
 
@@ -939,18 +940,20 @@ def outcome_of(matches, status):
     for m in matches:
         cats[m["category"]] = cats.get(m["category"], 0) + 1
     return {"status": status, "good": cats.get("good", 0), "doubtful": cats.get("doubtful", 0),
+            "clean": sum(m["category"] == "good" and "desync_possible" not in (m.get("flags") or ()) for m in matches),
             "matches": len(matches), "categories": cats, "per_match": _summary(matches)}
 
 
 def better(a, b):
-    """True when outcome b replaces a: it completed and has strictly more good matches. Fewer doubtful
+    """True when outcome b replaces a: it completed and has strictly more good matches, not
+    counting those with a sign of a desync. Fewer doubtful
     matches, no matches, or only skipped ones are never enough (the first pass's files would be lost);
     the one exception is a first pass that recorded no match at all, which any completed pass with matches replaces."""
     if b["status"] != "completed":
         return False
     if not a.get("matches", a["good"] + a["doubtful"]) and b.get("matches", b["good"] + b["doubtful"]):
         return True                        # the earlier pass recorded nothing: nothing to lose
-    return b["good"] > a["good"]
+    return b.get("clean", b["good"]) > a.get("clean", a["good"])
 
 
 def fetch_krec(source, dest_dir, log=None):
