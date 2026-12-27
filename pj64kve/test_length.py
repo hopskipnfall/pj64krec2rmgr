@@ -177,6 +177,26 @@ class QuickRematches(unittest.TestCase):
     def test_no_later_match(self):
         self.assertFalse(self.cleared(self.entries()[:1]))
 
+    def test_one_of_the_two_must_have_been_checked_for_a_desync(self):
+        for first, second, ok in ((True, True, False), (True, False, True), (False, True, True)):
+            e = self.entries(unverified=second)
+            e[0]["unverified"] = first
+            self.assertEqual(self.cleared(e), ok, (first, second))
+
+    def test_the_matchs_own_pauses_count(self):
+        e = self.entries()
+        e[0].update(frames=3000, pauses=[[100, 2000]])
+        self.assertTrue(self.cleared(e))
+        e = self.entries()
+        e[0].update(pauses=[[100, 2000]])       # the estimate is now 2000 frames past the rematch's end
+        self.assertFalse(self.cleared(e))
+
+    def test_a_bad_match_in_between_is_not_skipped(self):
+        e = self.entries(reasons=["desync_heuristic"], category="doubtful")
+        e[0]["length_diff"] = -14400
+        e.append(dict(e[1], match=3, category="good", reasons=[], open_idx=13900, go_idx=14300, frames=6100))
+        self.assertFalse(self.cleared(e))
+
     def test_a_playback_that_ended_badly_stays_doubtful_for_that_only(self):
         e = self.entries(reasons=["abnormal_playback_end"], category="doubtful")
         e[0]["reasons"].append("abnormal_playback_end")

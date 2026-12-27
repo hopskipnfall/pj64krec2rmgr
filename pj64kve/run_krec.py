@@ -537,7 +537,7 @@ def _phase_finish(a):
         verdict.clear_quick_rematches(matches)
         for m in matches:
             if (m["length_recheck"] or {}).get("rematch"):
-                log("match %d: length cleared, match %d followed at once -> %s" % (
+                log("match %d: length cleared, the estimate ran on to the end of match %d -> %s" % (
                     m["match"], m["length_recheck"]["rematch"], m["category"]))
         cats = {}
         for m in matches:

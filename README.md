@@ -288,8 +288,8 @@ These files contain the players' nicknames and chat-derived names. Check before 
   desync. That is usually just odd play, but a few real desyncs show no more than that.
 * `doubtful`: see `reasons`: `length_mismatch`, `no_results_screen`, `abnormal_playback_end`,
   `failed_reads`, `desync_heuristic`, `player_drop`, `invalid_settings`, `go_not_aligned`.
-  A match that only looks too short because the next one began at once (a quick rematch) is not
-  marked: `length_recheck` then names that next match under `rematch`.
+  A match that only looks too short because the players went on to the next one without a pause is
+  not marked `length_mismatch`: `length_recheck` names the later match the estimate ran on to.
 * `skipped`: a match with a computer-controlled player.
 * `unverified=yes`: the desync heuristic could not judge it (not 1-vs-1, or under 30
   seconds), so nobody checked it for desync.
