@@ -1,7 +1,7 @@
 // Feeds a recorded frame script to the C++ smash64 recorder (Source/RMG-Core/Replay/ in
-// hopskipnfall/RMG-K at ffb63b62) and prints each finished match's uncompressed event stream as hex.
+// hopskipnfall/RMG-K at a8afb880) and prints each finished match's uncompressed event stream as hex.
 // Built and run by ../test_cpp_parity.py; not part of RMG-K.
-//   harness SCRIPT   lines: "w8 ADDR VAL", "w32 ADDR VAL" (hex), "step NOW_MS", "stop"
+//   harness SCRIPT GOOD_NAME   lines: "w8 ADDR VAL", "w32 ADDR VAL" (hex), "step NOW_MS", "stop"
 //   output:          "MATCH <recordedAtEpochMillis>" then one hex line per match
 #include "Replay/Smash64Recorder.hpp"
 
@@ -19,7 +19,7 @@ using namespace rmgk::replay::smash64;
 
 int main(int argc, char** argv)
 {
-    if (argc < 2) { std::fprintf(stderr, "usage: harness SCRIPT\n"); return 2; }
+    if (argc < 3) { std::fprintf(stderr, "usage: harness SCRIPT GOOD_NAME\n"); return 2; }
     std::ifstream in(argv[1]);
     std::vector<std::uint32_t> words(0x800000u / 4u, 0u);
     RdramView view(words.data(), words.size() * 4u);
@@ -36,7 +36,7 @@ int main(int argc, char** argv)
     auto rec = std::make_unique<Smash64Recorder>();
     std::vector<FinishedMatch> done;
     rec->StartSession(
-        {true, "Nintendo All-Star! Dairantou Smash Brothers (J) [!]", "harness"},
+        {true, argv[2], "harness"},
         [&]() {
             MatchOpenMetadataView m{};
             for (int i = 0; i < 4; ++i) { m.playerNames[i] = kNames[i]; }

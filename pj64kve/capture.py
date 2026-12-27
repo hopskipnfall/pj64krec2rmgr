@@ -21,6 +21,7 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 for d in (HERE, os.path.join(HERE, "..", "rmgr-resim"), os.path.join(HERE, "..", "pj64k-archive")):
     sys.path.insert(0, os.path.abspath(d))
+import remix  # noqa: E402
 import rmgr_write  # noqa: E402
 import roms  # noqa: E402
 import ssb  # noqa: E402
@@ -107,6 +108,7 @@ class Capture:
         self.tape = tape
         self.rom = roms.require(tape.game_name)
         self.addrs = getattr(ssb, self.rom.addresses)
+        self.remix = getattr(remix, self.rom.remix_layout) if self.rom.remix_layout else None
         self.out_dir = out_dir
         self.name = name
         self.log = log or (lambda s: None)
@@ -181,7 +183,8 @@ class Capture:
         self.stub_frame = stub_frame
         self.frames += 1
         if self.rec is None:
-            self.rec = ssb.Recorder(mem, {"on_open": self._on_open, "on_close": self._on_close}, self.addrs)
+            self.rec = ssb.Recorder(mem, {"on_open": self._on_open, "on_close": self._on_close}, self.addrs,
+                                    self.remix)
         self.rec.m = mem
         self.rec.on_frame()
         if self.rec.state == "recording":

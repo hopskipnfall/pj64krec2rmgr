@@ -30,6 +30,9 @@ class Profile:
     start_hold: int = 1             # frames START must be held to pause
     rdram_size: Optional[int] = None    # MB its database section says, where that matters
     copy_of: Optional[str] = None       # profile whose rdb section is copied when the emulator has none
+    self_mod: Optional[str] = None      # its section's "Self-modifying code Method", where the copied one is wrong
+    remix_layout: Optional[str] = None  # Smash Remix: name of its settings' addresses in rmgr-resim/remix.py
+    max_character: int = 0x0B           # highest character id a player can have
 
 
 _J = "Nintendo All-Star! Dairantou Smash Brothers (J)"
@@ -42,6 +45,18 @@ PROFILES = {p.key: p for p in (
     # 19XXTE pauses on the 31st frame START is held
     Profile("te16", ("19XXTE 1.6",), "19XXTE 1.6", "19XX TE 1.6", "[50BB7AAB-79719420-C:45]", "19XXTE 1.6.z64",
             "NA", 0x0A4AD0, 1, start_hold=31, rdram_size=8, copy_of="na"),
+    # "Change Memory", which the NA section has, puts a marker over the first instruction of compiled code. Remix
+    # reads such an instruction before it looks at the stick (Joypad.asm, update_stick_), so its settings menu
+    # ignores the stick, the wrong settings are chosen, and the match goes out of sync.
+    # Remix has a Hold To Pause setting, which the .rmgr says (rmgr.Match.start_hold)
+    Profile("remix152", ("SmashRemix1.5.2",), "SmashRemix1.5.2", "SmashRemix1.5.2", "[05BA5CCD-ABB97C1E-C:45]",
+            "SmashRemix1.5.2.z64", "NA", 0x0A4AD0, 1, rdram_size=8, copy_of="na",
+            self_mod="Check Memory & cache", remix_layout="REMIX_152",
+            max_character=0x59),
+    Profile("remix200", ("SmashRemix2.0.0",), "SmashRemix2.0.0", "SmashRemix2.0.0", "[D68CEFC0-0B81D955-C:45]",
+            "SmashRemix2.0.0.z64", "NA", 0x0A4AD0, 1, rdram_size=8, copy_of="na",
+            self_mod="Check Memory & cache", remix_layout="REMIX_200",
+            max_character=0x60),
 )}
 
 

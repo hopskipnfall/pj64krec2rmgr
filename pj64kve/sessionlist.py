@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Session lists for the PJ64KVE batch: ids, sources, order.
 
-    sessionlist.py scan ROOT --out part.json [--rom j|na|te16|all] [--host HOST] [--user USER]
+    sessionlist.py scan ROOT --out part.json [--rom j|na|te16|remix152|remix200|all] [--host HOST] [--user USER]
     sessionlist.py merge part.json [part.json ...] --out sessions.json
 
 scan reads every .krec under ROOT (Project64k KRC1, KRC1 uncompressed, KRC0), keeps the readable

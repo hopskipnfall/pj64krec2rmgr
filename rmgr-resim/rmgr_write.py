@@ -3,7 +3,7 @@
 Follows the C++ recorder in Source/RMG-Core/Replay/ (RmgrWriter,
 Smash64Format, Smash64FrameSampler, Smash64MatchPrelude) event for event, so matches captured by
 rmgr-resim/ssb.py's Recorder can be written directly as spec-compliant v7 .rmgr files. The
-spec is docs/RMGR_SPEC.md in hopskipnfall/RMG-K at ffb63b62.
+spec is docs/RMGR_SPEC.md in hopskipnfall/RMG-K at a8afb880.
 rmgr-resim/test_cpp_parity.py checks the two byte for byte.
 """
 import struct
@@ -34,17 +34,19 @@ EV_RNG_SEED = 0x0C
 EV_PAUSE_FRAME = 0x0D
 EV_SAVE_DATA = 0x0E
 EV_REMIX_SETTINGS = 0x0F
+EV_ROM_PATCH = 0x10
 
 FB_EMULATION_UNKNOWN = 0xFF
 
 _EVENT_SIZES = (
-    # 6 core events (RmgrWriter.cpp kCoreEntries)
+    # 7 core events (RmgrWriter.cpp kCoreEntries)
     (EV_MATCH_START, 132),
     (EV_INPUT, 9),
     (EV_MATCH_END, 5),
     (EV_SESSION_SETTINGS, 81),
     (EV_CHEAT_CODE, 14),
     (EV_SAVE_DATA, 272),
+    (EV_ROM_PATCH, 300),
     # 8 smash64 fv7 extension events (Smash64Format.hpp kSmash64EventPayloads)
     (EV_STATE, 71),
     (EV_ITEM, 34),
@@ -68,6 +70,8 @@ _S_RNG = struct.Struct("<ii")
 _S_PAUSE = struct.Struct("<iIBHbbB")
 _S_END = struct.Struct("<iB")
 _S_RESULT = struct.Struct("<4b")
+_S_REMIX = struct.Struct("<BB2xII256s")
+REMIX_CHUNK = 64            # values per RemixSettings event
 
 assert _S_HEADER.size == 152
 assert _S_SESSION.size == 81
@@ -81,6 +85,7 @@ assert _S_RNG.size == 8
 assert _S_PAUSE.size == 14
 assert _S_END.size == 5
 assert _S_RESULT.size == 4
+assert _S_REMIX.size == 268
 
 
 def _fixed_utf8(val, size):
@@ -142,6 +147,7 @@ def serialize_rmgr(match, meta=None):
       scene_seed, scene_seed_prev.
 
     SaveData (0x0E) is declared in EventPayloads but no events are written: "not recorded" (spec 4.6).
+    RomPatch (0x10) is declared with no events: the emulator plays the ROM as it is on disk (spec 4.7).
     """
     meta = meta or {}
     st = match["settings"]
@@ -212,7 +218,7 @@ def serialize_rmgr(match, meta=None):
         *st["port_handicap"][:4],
         *st["port_cpu_level"][:4],
         ssb.s32(st["rng_seed"] & 0xFFFFFFFF),
-        b"\0" * 39,
+        st.get("remix_toggles", b"\0" * 39),
         int(st["team_attack"]),
         ss_val,
         ss_valid,
@@ -222,6 +228,14 @@ def serialize_rmgr(match, meta=None):
         int(st.get("item_toggles", 0)) & 0xFFFFFFFFFFFFFFFF,
         int(st.get("backup_error_flags", 0)) & 0xFF,
     )
+
+    # 0x0F RemixSettings (Smash Remix only): one or more events per group, an empty group still gets one
+    source, groups = match.get("remix_settings") or (0, ())
+    for kind, values in enumerate(groups):
+        for off in range(0, max(len(values), 1), REMIX_CHUNK):
+            part = values[off:off + REMIX_CHUNK]
+            buf.append(EV_REMIX_SETTINGS)
+            buf += _S_REMIX.pack(kind, source, len(values), off, struct.pack("<%dI" % len(part), *part))
 
     # Per-frame events: the countdown frames numbered -N..-1 (N = len(countdown)), then the ongoing
     # frames 0.., each followed by the PauseFrame events that came after it (spec 4.2, 5.6, 5.7).

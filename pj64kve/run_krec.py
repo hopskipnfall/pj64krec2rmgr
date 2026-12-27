@@ -1047,7 +1047,7 @@ def run_krec(session_id, slot, out_dir, timeout_s=None, *, draw=None, launcher=N
     at the second pass. cf_force plays the session at that counter factor only (the batch's third
     attempt after two errors) and, when the session folder holds the errored pass at the other
     counter factor, plays beside it and replaces it only with strictly more good matches. cf_first: "hint" (the nick/chat hint, else the ROM's
-    default: 2 for J, 1 for NA and 19XXTE) or "two" (that default unless the mupen archive says otherwise). should_stop(): checked before each playback and between the passes."""
+    default: 2 for J, 1 for the others) or "two" (that default unless the mupen archive says otherwise). should_stop(): checked before each playback and between the passes."""
     t0 = time.time()
     sess_dir = os.path.join(out_dir, session_id)
     os.makedirs(sess_dir, exist_ok=True)
@@ -1268,7 +1268,7 @@ def main(argv=None):
     ap.add_argument("--timeout", type=float, default=None, help="playback limit in seconds (default: from the length)")
     ap.add_argument("--src-dir", default=DEFAULT_SRC_DIR, help="where a session id is looked up")
     ap.add_argument("--cf", type=int, choices=range(1, 7),
-                    help="play at this counter factor (default: nick/chat hint, else 2 for J and 1 for NA, 19XXTE)")
+                    help="play at this counter factor (default: nick/chat hint, else 2 for J and 1 for the others)")
     ap.add_argument("--cf-from", default=DEFAULT_CF_STATE, help="JSON-lines table of known counter factors")
     ap.add_argument("--class", dest="klass", default=DEFAULT_CLASS, help="job class for the lease tool")
     ap.add_argument("--sync", action="store_true",
@@ -1280,7 +1280,7 @@ def main(argv=None):
     ap.add_argument("--keep-tape", action="store_true", help="copy the tape into the output")
     ap.add_argument("--cf-first", choices=("hint", "two"), default="hint",
                     help="first counter factor: the nick/chat hint (default), or with 'two' the ROM's default "
-                         "(2 for J, 1 for NA and 19XXTE) whatever the hint says")
+                         "(2 for J, 1 for the others) whatever the hint says")
     ap.add_argument("--cf-retry", action="store_true", help="replay once at the other counter factor when it looks wrong")
     a = ap.parse_args(argv)
     print("config: %s" % localconfig.describe(), file=sys.stderr)

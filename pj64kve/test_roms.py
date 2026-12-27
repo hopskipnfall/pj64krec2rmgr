@@ -13,17 +13,22 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for d in (HERE, os.path.join(HERE, "slot"), os.path.join(HERE, "..", "pj64k-archive")):
+for d in (HERE, os.path.join(HERE, "slot"), os.path.join(HERE, "..", "pj64k-archive"), os.path.join(HERE, "..", "rmgr-resim")):
     sys.path.insert(0, d)
 import check  # noqa: E402
 import convert  # noqa: E402
+import fakejp  # noqa: E402
+import remix  # noqa: E402
 import rmgr  # noqa: E402
+import rmgr_write  # noqa: E402
 import roms  # noqa: E402
 import run_batch  # noqa: E402
 import run_krec  # noqa: E402
+import scenarios  # noqa: E402
 import set_cf  # noqa: E402
 import sessionlist  # noqa: E402
 import slot_info  # noqa: E402
+import ssb  # noqa: E402
 import tape as tapemod  # noqa: E402
 import testutil  # noqa: E402
 import verdict  # noqa: E402
@@ -83,7 +88,8 @@ def section(data, header):
 class Profiles(unittest.TestCase):
     def test_lookup_by_krec_game_name(self):
         for name, key in ((J_KREC, "j"), ("Super Smash Bros. (U)", "na"), ("Super Smash Bros. (U) [!]", "na"),
-                          ("19XXTE 1.6", "te16")):
+                          ("19XXTE 1.6", "te16"), ("SmashRemix1.5.2", "remix152"),
+                          ("SmashRemix2.0.0", "remix200")):
             self.assertEqual(roms.profile_for_game(name).key, key, name)
             self.assertEqual(roms.profile_for_game(name.encode() + b"  ").key, key, name)
         for name in ("SmashRemix2.0.1", "", b"x", J_KREC + " [!]", " 19XXTE 1.6", "19XXTE 1.5"):
@@ -101,10 +107,19 @@ class Profiles(unittest.TestCase):
                           te.start_hold, te.rdram_size),
                          ("19XXTE 1.6", "19XX TE 1.6", TE_SECTION.decode(), "19XXTE 1.6.z64", "NA", 0x0A4AD0, 31, 8))
 
+    def test_smash_remix(self):
+        for key, name, section, layout in (
+                ("remix152", "SmashRemix1.5.2", "[05BA5CCD-ABB97C1E-C:45]", remix.REMIX_152),
+                ("remix200", "SmashRemix2.0.0", "[D68CEFC0-0B81D955-C:45]", remix.REMIX_200)):
+            p = roms.PROFILES[key]
+            self.assertEqual((p.emulator_name, p.good_name, p.rom_file, p.section, p.addresses, p.default_cf,
+                              p.rdram_size), (name, name, name + ".z64", section, "NA", 1, 8))
+            self.assertIs(getattr(remix, p.remix_layout), layout)
+
     def test_selection(self):
         self.assertEqual(roms.parse_selection("j"), ("j",))
         self.assertEqual(roms.parse_selection("na, te16"), ("na", "te16"))
-        self.assertEqual(roms.parse_selection("all"), ("j", "na", "te16"))
+        self.assertEqual(roms.parse_selection("all"), ("j", "na", "te16", "remix152", "remix200"))
         for bad in ("", "remix", "j,us"):
             with self.assertRaises(ValueError):
                 roms.parse_selection(bad)
@@ -315,6 +330,38 @@ class SlotInfo(unittest.TestCase):
             self.assertEqual(info["rom"]["sha256"],
                              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
             self.assertEqual(info["rom_database_counter_factor"], 3)
+            self.assertIsNone(info["rom_database_self_modifying_code"])
+
+
+class SelfModifyingCode(unittest.TestCase):
+    """Remix's settings menu ignores the stick when the emulator marks compiled code in memory."""
+    CHANGE = RDB.replace(b"RDRAM Size=4\r\n", b"RDRAM Size=4\r\nSelf-modifying code Method=Change Memory\r\n")
+    WANTED = b"\r\nSelf-modifying code Method=Check Memory & cache\r\n"
+
+    def run_set_cf(self, data, game):
+        with tempfile.TemporaryDirectory() as d:
+            rdb = os.path.join(d, "Project64.rdb")
+            put(rdb, data)
+            with redirect_stdout(io.StringIO()):
+                set_cf.main(["set_cf.py", rdb, "1", write_tape(d, game)])
+            return get(rdb)
+
+    def test_remix_gets_its_own_method(self):
+        for game, key in (("SmashRemix1.5.2", "remix152"), ("SmashRemix2.0.0", "remix200")):
+            header = roms.PROFILES[key].section.encode()
+            old = set_cf.ensure_section(self.CHANGE, roms.PROFILES[key])        # as slots made earlier have it
+            self.assertIn(b"Change Memory", section(old, header))
+            for data in (RDB, self.CHANGE, old):
+                out = self.run_set_cf(data, game)
+                self.assertEqual(section(out, header).count(b"Self-modifying code Method="), 1)
+                self.assertIn(self.WANTED, section(out, header))
+                self.assertTrue(out.startswith(data[:data.index(NA_SECTION)]))
+                self.assertEqual(section(out, NA_SECTION), section(data, NA_SECTION))
+                self.assertEqual(self.run_set_cf(out, game), out)               # idempotent
+
+    def test_the_other_roms_keep_theirs(self):
+        for game, header in (("Super Smash Bros. (U)", NA_SECTION), ("19XXTE 1.6", TE_SECTION)):
+            self.assertIn(b"Method=Change Memory\r\n", section(self.run_set_cf(self.CHANGE, game), header))
 
 
 @unittest.skipUnless(shutil.which("rsync") and shutil.which("bash"), "needs bash and rsync")
@@ -527,6 +574,32 @@ def quiet_tape(presses, n=3000, moving=1500):
         for f in range(frame, frame + length):
             rows[f][port] |= START
     return rows
+
+
+class RemixMatches(unittest.TestCase):
+    def match(self, layout, good_name, hold):
+        sim = fakejp.new_sim(addrs=ssb.NA, remix_layout=layout)
+        scenarios.remix_session(sim, layout)
+        m = sim.rec.matches[0]
+        source, (toggles, panels, mode) = m["remix_settings"]
+        toggles[rmgr.REMIX_HOLD_TO_PAUSE] = hold
+        return rmgr.parse(rmgr_write.serialize_rmgr(m, {"good_name": good_name}))
+
+    def test_the_file_says_how_long_start_is_held(self):
+        for hold, frames in ((0, 1), (1, 31)):
+            m = self.match(remix.REMIX_200, "SmashRemix2.0.0", hold)
+            self.assertEqual(m.start_hold, frames)
+            self.assertNotIn(rmgr.EV_REMIX_SETTINGS, m.unknown_events)
+
+    def test_remix_stages_and_characters_are_valid_only_there(self):
+        m = self.match(remix.REMIX_200, "SmashRemix2.0.0", 0)          # stage 0x5A, characters 0x1D and 0x49
+        check_ = lambda s, key: verdict.invalid_settings(s, m.slot_types, roms.PROFILES[key])
+        self.assertIsNone(check_(m.settings, "remix200"))
+        self.assertIn("stage", check_(m.settings, "na"))
+        self.assertIn("character", check_(dict(m.settings, stage=6), "na"))
+        self.assertIsNone(check_(dict(m.settings, characters=[0x59, 0, 0, 0]), "remix152"))
+        for character in (0x5A, 0x1B, 0x1C):
+            self.assertIn("character", check_(dict(m.settings, characters=[character, 0, 0, 0]), "remix152"))
 
 
 class HoldToPause(unittest.TestCase):

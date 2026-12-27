@@ -84,7 +84,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: hopskipnfall/RMG-K
-          ref: ffb63b62b3a2ced12ed6e7cfcd61e292e622abc5
+          ref: a8afb880115db4a5765aa0426e175ccbfac3feb1
           path: rmg-k
           sparse-checkout: Source/RMG-Core
           persist-credentials: false

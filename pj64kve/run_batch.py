@@ -892,7 +892,7 @@ def main(argv=None):
                     help="never replay at the other counter factor, even when the first pass looks wrong")
     ap.add_argument("--cf-first", choices=("hint", "two"), default="hint",
                     help="first counter factor to try: the nick/chat hint (default), or with 'two' the ROM's "
-                         "default (2 for J, 1 for NA and 19XXTE) unless the --cf-from table says otherwise")
+                         "default (2 for J, 1 for the others) unless the --cf-from table says otherwise")
     ap.add_argument("--min-free-gb", type=float, default=1.5,
                     help="start no new krec while the output filesystem has less free space (0 = off)")
     a = ap.parse_args(argv)

@@ -8,6 +8,8 @@ files, for these games:
 | `j` | Nintendo All-Star! Dairantou Smash Brothers (J) | `Nintendo All-Star! Dairantou Smash Brothers (J) [!].z64` |
 | `na` | Super Smash Bros. (U), the NA release | `Super Smash Bros. (U) [!].z64` |
 | `te16` | 19XXTE 1.6 (made from the NA release) | `19XXTE 1.6.z64` |
+| `remix152` | Smash Remix 1.5.2 (`SmashRemix1.5.2`) | `SmashRemix1.5.2.z64` |
+| `remix200` | Smash Remix 2.0.0 (`SmashRemix2.0.0`) | `SmashRemix2.0.0.z64` |
 
 It is **not** a converter for any `.krec`: krecs recorded by RMG-K are not read.
 
@@ -155,13 +157,22 @@ unset WINEPREFIX WINEARCH
 
 Without a display `wineboot` may print `err:ole:...` lines; the steps still worked.
 
+Smash Remix is released as a patch for the NA ROM
+([releases](https://github.com/JSsixtyfour/smashremix/releases); unzip it and use the `.xdelta` file
+without `PAL60` in its name). With the `xdelta3` program:
+
+```sh
+xdelta3 -d -s your-na-rom.z64 smashremix2.0.0.xdelta SmashRemix2.0.0.z64
+md5sum SmashRemix2.0.0.z64    # 43571020fa5ddb138bbd7f64a8c9c0d4; 1.5.2: 18ec45dd6c723aab1f2d6577c68164f2
+```
+
 The other games' ROMs go in the same folder, under exactly the file names in the table at the
 top. A slot made before the template had one of them gets it copied over when it is first
 needed, after its header (CRCs and country) has been checked. The emulator only lists the ROMs named in its `Project64.cache`, so the slot's copy of
 that file is deleted then, and it is rebuilt at the next start.
 
-Project64KVE's database (`Project64.rdb`) has no entry for 19XXTE 1.6. One is added, copied
-from the NA entry, **in the slot's copy only**; the template is not changed.
+Project64KVE's database (`Project64.rdb`) has no entry for 19XXTE 1.6 or Smash Remix. One is
+added, copied from the NA entry (for Smash Remix with another "Self-modifying code Method"), **in the slot's copy only**; the template is not changed.
 
 The original setup chose the plugins in the emulator's **Options > Settings** dialog instead
 of with `reg add`. If the first conversion fails, start `Project64KVE_laa.exe` once from the
@@ -234,7 +245,7 @@ python3 pj64kve/run_batch.py --sessions sessions.json --out out --slots 1
 ```
 
 `scan` reads every `.krec` below the folder, keeps the readable ones of the games chosen with
-`--rom j|na|te16|all` (a comma list is allowed; default `j`) and lists the others under
+`--rom j|na|te16|remix152|remix200|all` (a comma list is allowed; default `j`, so say so for other games) and lists the others under
 `excluded` with the reason. `merge` joins one or more such parts, drops
 byte-identical duplicates and orders sessions by date.
 
@@ -290,7 +301,7 @@ does not record it. The order of choice is:
 
 1. `--cf` (`run_krec.py`), or a `[paths] cf_table` / `--cf-from` file of values you know;
 2. a `CF1` / `CF2` mention in a nickname or chat line;
-3. otherwise the game's default: **2 for J, 1 for NA and 19XXTE 1.6**.
+3. otherwise the game's default: **2 for J, 1 for the others**.
 
 Those mentions are often wrong: `--cf-first two` ignores them on the first try and uses the
 game's default (the name dates from when there was only J).
@@ -345,7 +356,7 @@ needs `g++` and the source tree of the commit below, and says loudly when it is 
 
 ```sh
 git clone https://github.com/hopskipnfall/RMG-K.git ../RMG-K-parity
-git -C ../RMG-K-parity checkout ffb63b62b3a2ced12ed6e7cfcd61e292e622abc5
+git -C ../RMG-K-parity checkout a8afb880115db4a5765aa0426e175ccbfac3feb1
 RMGR_CPP_SRC=$PWD/../RMG-K-parity/Source/RMG-Core python3 rmgr-resim/test_cpp_parity.py
 ```
 
@@ -420,9 +431,9 @@ tests, and byte-identical tapes against the original code for a sample of real k
   [Jay-Day/RMG-K commit 38d43e9cc801c46052a06b52946e9b156524e825](https://github.com/Jay-Day/RMG-K/commit/38d43e9cc801c46052a06b52946e9b156524e825)
   (2026-12-07).
 * The replay format, its specification
-  ([docs/RMGR_SPEC.md](https://github.com/hopskipnfall/RMG-K/blob/ffb63b62b3a2ced12ed6e7cfcd61e292e622abc5/docs/RMGR_SPEC.md))
+  ([docs/RMGR_SPEC.md](https://github.com/hopskipnfall/RMG-K/blob/a8afb880115db4a5765aa0426e175ccbfac3feb1/docs/RMGR_SPEC.md))
   and the reference recorder this converter is checked against are at
-  [hopskipnfall/RMG-K commit ffb63b62b3a2ced12ed6e7cfcd61e292e622abc5](https://github.com/hopskipnfall/RMG-K/commit/ffb63b62b3a2ced12ed6e7cfcd61e292e622abc5)
+  [hopskipnfall/RMG-K commit a8afb880115db4a5765aa0426e175ccbfac3feb1](https://github.com/hopskipnfall/RMG-K/commit/a8afb880115db4a5765aa0426e175ccbfac3feb1)
   ([Jay-Day/RMG-K pull request 310](https://github.com/Jay-Day/RMG-K/pull/310)).
 
 ## Credits

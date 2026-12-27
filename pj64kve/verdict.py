@@ -284,16 +284,19 @@ def ports_summary(m):
     return out
 
 
-def invalid_settings(settings, slot_types):
-    """Why a match's settings cannot be a match of the supported ROMs, or None. settings: the rmgr settings dict."""
+def invalid_settings(settings, slot_types, profile=None):
+    """Why a match's settings cannot be a match of the ROM, or None. settings: the rmgr settings dict.
+    Smash Remix uses nearly every stage number, so there only the characters are checked
+    (0x1B and 0x1C are not fighters: "random" and "none")."""
+    max_character = profile.max_character if profile else max(rmgr.VANILLA_PLAYABLE)
     if not settings:
         return None
     stage = settings.get("stage")
-    if stage is not None and stage not in rmgr.VANILLA_STAGES:
+    if stage is not None and stage not in rmgr.VANILLA_STAGES and not (profile and profile.remix_layout):
         return "stage %s" % stage
     chars = settings.get("characters") or []
     for i, c in enumerate(chars[:4]):
-        if c is not None and i < len(slot_types) and slot_types[i] != 2 and c not in rmgr.VANILLA_PLAYABLE:
+        if c is not None and i < len(slot_types) and slot_types[i] != 2 and (c > max_character or c in (0x1B, 0x1C)):
             return "character %s in port %d" % (c, i + 1)
     return None
 
@@ -319,7 +322,8 @@ def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=
         details["player_type"] = "cpu"
         return {"category": "skipped", "reasons": ["cpu_player"], "details": details, "unverified": True}
     details["player_type"] = "human"
-    bad = invalid_settings(m.settings, m.slot_types)
+    profile = roms.profile_for_game(tape.game_name)
+    bad = invalid_settings(m.settings, m.slot_types, profile)
     if bad:
         reasons.append("invalid_settings")
         details["invalid_settings"] = bad
@@ -350,8 +354,8 @@ def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=
     if go_idx is None:
         reasons.append("go_not_aligned")
     else:
-        profile = roms.profile_for_game(tape.game_name)
-        hold = {"start_hold": profile.start_hold} if profile and profile.start_hold > 1 else {}
+        start_hold = m.start_hold or (profile.start_hold if profile else 1)
+        hold = {"start_hold": start_hold} if start_hold > 1 else {}
         live = without_pauses(rows, go_idx, gaps)
         if gaps:
             details["pauses"] = [list(g) for g in gaps]
