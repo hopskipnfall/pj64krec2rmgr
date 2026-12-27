@@ -3,7 +3,7 @@
 Follows the C++ recorder in Source/RMG-Core/Replay/ (RmgrWriter,
 Smash64Format, Smash64FrameSampler, Smash64MatchPrelude) event for event, so matches captured by
 rmgr-resim/ssb.py's Recorder can be written directly as spec-compliant v7 .rmgr files. The
-spec is docs/RMGR_SPEC.md in hopskipnfall/RMG-K at 3aa0fdcb.
+spec is docs/RMGR_SPEC.md in hopskipnfall/RMG-K at a8afb880.
 rmgr-resim/test_cpp_parity.py checks the two byte for byte.
 """
 import struct

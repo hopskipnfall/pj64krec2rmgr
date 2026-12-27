@@ -330,6 +330,38 @@ class SlotInfo(unittest.TestCase):
             self.assertEqual(info["rom"]["sha256"],
                              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
             self.assertEqual(info["rom_database_counter_factor"], 3)
+            self.assertIsNone(info["rom_database_self_modifying_code"])
+
+
+class SelfModifyingCode(unittest.TestCase):
+    """Remix's settings menu ignores the stick when the emulator marks compiled code in memory."""
+    CHANGE = RDB.replace(b"RDRAM Size=4\r\n", b"RDRAM Size=4\r\nSelf-modifying code Method=Change Memory\r\n")
+    WANTED = b"\r\nSelf-modifying code Method=Check Memory & cache\r\n"
+
+    def run_set_cf(self, data, game):
+        with tempfile.TemporaryDirectory() as d:
+            rdb = os.path.join(d, "Project64.rdb")
+            put(rdb, data)
+            with redirect_stdout(io.StringIO()):
+                set_cf.main(["set_cf.py", rdb, "1", write_tape(d, game)])
+            return get(rdb)
+
+    def test_remix_gets_its_own_method(self):
+        for game, key in (("SmashRemix1.5.2", "remix152"), ("SmashRemix2.0.0", "remix200")):
+            header = roms.PROFILES[key].section.encode()
+            old = set_cf.ensure_section(self.CHANGE, roms.PROFILES[key])        # as slots made earlier have it
+            self.assertIn(b"Change Memory", section(old, header))
+            for data in (RDB, self.CHANGE, old):
+                out = self.run_set_cf(data, game)
+                self.assertEqual(section(out, header).count(b"Self-modifying code Method="), 1)
+                self.assertIn(self.WANTED, section(out, header))
+                self.assertTrue(out.startswith(data[:data.index(NA_SECTION)]))
+                self.assertEqual(section(out, NA_SECTION), section(data, NA_SECTION))
+                self.assertEqual(self.run_set_cf(out, game), out)               # idempotent
+
+    def test_the_other_roms_keep_theirs(self):
+        for game, header in (("Super Smash Bros. (U)", NA_SECTION), ("19XXTE 1.6", TE_SECTION)):
+            self.assertIn(b"Method=Change Memory\r\n", section(self.run_set_cf(self.CHANGE, game), header))
 
 
 @unittest.skipUnless(shutil.which("rsync") and shutil.which("bash"), "needs bash and rsync")

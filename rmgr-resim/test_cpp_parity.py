@@ -3,7 +3,7 @@
 Feeds scenarios.full_session() and, for each Smash Remix version, scenarios.remix_session() (synthetic
 per-frame RDRAM sequences) to both and compares each match's
 decompressed event stream and header recordedAt. Needs the recorder's C++ sources (env RMGR_CPP_SRC =
-Source/RMG-Core of a checkout of hopskipnfall/RMG-K at 3aa0fdcb, see README.md) and g++; skipped when
+Source/RMG-Core of a checkout of hopskipnfall/RMG-K at a8afb880, see README.md) and g++; skipped when
 either is missing. The SessionSettings and player names are fixed to what
 cpp_parity/harness.cpp passes.
 """

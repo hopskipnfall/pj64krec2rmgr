@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Set "Counter Factor" for the tape's ROM in Project64.rdb (byte-exact otherwise).
+"""Set "Counter Factor" for the tape's ROM in Project64.rdb (byte-exact otherwise), and for Smash Remix
+"Self-modifying code Method" (roms.Profile.self_mod).
 
   set_cf.py RDB CF TAPE      prints "cf=N" when the section already has / now has that value
 
@@ -56,6 +57,19 @@ def set_cf(data: bytes, cf: int, profile) -> bytes:
     return data[:start] + new + data[end:]
 
 
+def set_self_mod(data: bytes, profile) -> bytes:
+    """data with the profile's own "Self-modifying code Method", for profiles that name one."""
+    if not profile.self_mod:
+        return data
+    start, end = roms.section_span(data, profile.section)
+    line = b"Self-modifying code Method=" + profile.self_mod.encode()
+    body, n = re.subn(rb"(?m)^Self-modifying code Method=[^\r\n]*", line, data[start:end], count=1)
+    if n != 1:
+        head = profile.section.encode()
+        body = head + b"\r\n" + line + body[len(head):]
+    return data[:start] + body + data[end:]
+
+
 def main(argv):
     path, cf = argv[1], int(argv[2])
     if not 1 <= cf <= 6:
@@ -67,7 +81,7 @@ def main(argv):
     with open(path, "rb") as f:
         data = f.read()
     full = ensure_section(data, profile)
-    out = set_cf(full, cf, profile)
+    out = set_self_mod(set_cf(full, cf, profile), profile)
     if full != data:
         # the emulator's cached ROM list does not know the new entry. Gone before the database is
         # written: a kill in between must not leave the old list beside the new database

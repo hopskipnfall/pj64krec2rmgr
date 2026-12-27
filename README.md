@@ -356,7 +356,7 @@ needs `g++` and the source tree of the commit below, and says loudly when it is 
 
 ```sh
 git clone https://github.com/hopskipnfall/RMG-K.git ../RMG-K-parity
-git -C ../RMG-K-parity checkout 3aa0fdcb9d453ef4b5dffc821050d1c4f284d97f
+git -C ../RMG-K-parity checkout a8afb880115db4a5765aa0426e175ccbfac3feb1
 RMGR_CPP_SRC=$PWD/../RMG-K-parity/Source/RMG-Core python3 rmgr-resim/test_cpp_parity.py
 ```
 
@@ -431,9 +431,9 @@ tests, and byte-identical tapes against the original code for a sample of real k
   [Jay-Day/RMG-K commit 38d43e9cc801c46052a06b52946e9b156524e825](https://github.com/Jay-Day/RMG-K/commit/38d43e9cc801c46052a06b52946e9b156524e825)
   (2026-12-07).
 * The replay format, its specification
-  ([docs/RMGR_SPEC.md](https://github.com/hopskipnfall/RMG-K/blob/3aa0fdcb9d453ef4b5dffc821050d1c4f284d97f/docs/RMGR_SPEC.md))
+  ([docs/RMGR_SPEC.md](https://github.com/hopskipnfall/RMG-K/blob/a8afb880115db4a5765aa0426e175ccbfac3feb1/docs/RMGR_SPEC.md))
   and the reference recorder this converter is checked against are at
-  [hopskipnfall/RMG-K commit 3aa0fdcb9d453ef4b5dffc821050d1c4f284d97f](https://github.com/hopskipnfall/RMG-K/commit/3aa0fdcb9d453ef4b5dffc821050d1c4f284d97f)
+  [hopskipnfall/RMG-K commit a8afb880115db4a5765aa0426e175ccbfac3feb1](https://github.com/hopskipnfall/RMG-K/commit/a8afb880115db4a5765aa0426e175ccbfac3feb1)
   ([Jay-Day/RMG-K pull request 310](https://github.com/Jay-Day/RMG-K/pull/310)).
 
 ## Credits

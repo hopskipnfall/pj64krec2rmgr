@@ -1,5 +1,5 @@
 // Feeds a recorded frame script to the C++ smash64 recorder (Source/RMG-Core/Replay/ in
-// hopskipnfall/RMG-K at 3aa0fdcb) and prints each finished match's uncompressed event stream as hex.
+// hopskipnfall/RMG-K at a8afb880) and prints each finished match's uncompressed event stream as hex.
 // Built and run by ../test_cpp_parity.py; not part of RMG-K.
 //   harness SCRIPT GOOD_NAME   lines: "w8 ADDR VAL", "w32 ADDR VAL" (hex), "step NOW_MS", "stop"
 //   output:          "MATCH <recordedAtEpochMillis>" then one hex line per match

@@ -45,13 +45,15 @@ def main(slot, tape):
     plugins = {}
     for name, val in re.findall(r"^\s+(\S[^\n]*?)\s+REG_SZ\s+(.*)$", reg, re.M):
         plugins[name.strip()] = val.strip()
-    cf = None
+    cf = self_mod = None
     try:
         with open(os.path.join(emu, "Project64.rdb"), "rb") as f:
             data = f.read()
         span = roms.section_span(data, profile.section)
         m = re.search(rb"(?m)^Counter Factor=(\d+)", data[span[0]:span[1]]) if span else None
         cf = int(m.group(1)) if m else None
+        m = re.search(rb"(?m)^Self-modifying code Method=([^\r\n]*)", data[span[0]:span[1]]) if span else None
+        self_mod = m.group(1).decode("latin1") if m else None
     except OSError:
         pass
     fwd = None
@@ -73,6 +75,7 @@ def main(slot, tape):
                 "sha256": sha(os.path.join(slot, "pfx32", "drive_c", "icons", "Project64k", "rom",
                                            profile.rom_file))},
         "rom_database_counter_factor": cf,
+        "rom_database_self_modifying_code": self_mod,
         "save_file": {"name": "Kaillera.sra", "sha256_after_run": sha(os.path.join(emu, "Save", "Kaillera.sra")),
                       "start_state": "deleted before the run (the emulator starts from a fresh save)"},
         "wine": run("wine", "--version").strip(),
