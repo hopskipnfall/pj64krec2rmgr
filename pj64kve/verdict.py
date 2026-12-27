@@ -286,7 +286,8 @@ def ports_summary(m):
 
 def invalid_settings(settings, slot_types, profile=None):
     """Why a match's settings cannot be a match of the ROM, or None. settings: the rmgr settings dict.
-    Smash Remix uses nearly every stage number, so there only the characters are checked."""
+    Smash Remix uses nearly every stage number, so there only the characters are checked
+    (0x1B and 0x1C are not fighters: "random" and "none")."""
     max_character = profile.max_character if profile else max(rmgr.VANILLA_PLAYABLE)
     if not settings:
         return None
@@ -295,7 +296,7 @@ def invalid_settings(settings, slot_types, profile=None):
         return "stage %s" % stage
     chars = settings.get("characters") or []
     for i, c in enumerate(chars[:4]):
-        if c is not None and i < len(slot_types) and slot_types[i] != 2 and c > max_character:
+        if c is not None and i < len(slot_types) and slot_types[i] != 2 and (c > max_character or c in (0x1B, 0x1C)):
             return "character %s in port %d" % (c, i + 1)
     return None
 

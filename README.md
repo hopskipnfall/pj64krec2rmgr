@@ -158,8 +158,8 @@ unset WINEPREFIX WINEARCH
 Without a display `wineboot` may print `err:ole:...` lines; the steps still worked.
 
 Smash Remix is released as a patch for the NA ROM
-([releases](https://github.com/JSsixtyfour/smashremix/releases); use the `.xdelta` file without
-`PAL60` in its name). With the `xdelta3` program:
+([releases](https://github.com/JSsixtyfour/smashremix/releases); unzip it and use the `.xdelta` file
+without `PAL60` in its name). With the `xdelta3` program:
 
 ```sh
 xdelta3 -d -s your-na-rom.z64 smashremix2.0.0.xdelta SmashRemix2.0.0.z64
@@ -172,7 +172,7 @@ needed, after its header (CRCs and country) has been checked. The emulator only 
 that file is deleted then, and it is rebuilt at the next start.
 
 Project64KVE's database (`Project64.rdb`) has no entry for 19XXTE 1.6 or Smash Remix. One is
-added, copied from the NA entry, **in the slot's copy only**; the template is not changed.
+added, copied from the NA entry (for Smash Remix with another "Self-modifying code Method"), **in the slot's copy only**; the template is not changed.
 
 The original setup chose the plugins in the emulator's **Options > Settings** dialog instead
 of with `reg add`. If the first conversion fails, start `Project64KVE_laa.exe` once from the
@@ -245,7 +245,7 @@ python3 pj64kve/run_batch.py --sessions sessions.json --out out --slots 1
 ```
 
 `scan` reads every `.krec` below the folder, keeps the readable ones of the games chosen with
-`--rom j|na|te16|all` (a comma list is allowed; default `j`) and lists the others under
+`--rom j|na|te16|remix152|remix200|all` (a comma list is allowed; default `j`, so say so for other games) and lists the others under
 `excluded` with the reason. `merge` joins one or more such parts, drops
 byte-identical duplicates and orders sessions by date.
 

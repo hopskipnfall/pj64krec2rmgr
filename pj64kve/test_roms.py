@@ -598,7 +598,8 @@ class RemixMatches(unittest.TestCase):
         self.assertIn("stage", check_(m.settings, "na"))
         self.assertIn("character", check_(dict(m.settings, stage=6), "na"))
         self.assertIsNone(check_(dict(m.settings, characters=[0x59, 0, 0, 0]), "remix152"))
-        self.assertIn("character", check_(dict(m.settings, characters=[0x5A, 0, 0, 0]), "remix152"))
+        for character in (0x5A, 0x1B, 0x1C):
+            self.assertIn("character", check_(dict(m.settings, characters=[character, 0, 0, 0]), "remix152"))
 
 
 class HoldToPause(unittest.TestCase):
