@@ -128,7 +128,7 @@ class CfFileTests(unittest.TestCase):
         try:
             scripts = os.path.join(tmp, "scripts")
             os.makedirs(scripts)
-            for f in ("run_one.sh", "set_cf.py"):
+            for f in ("run_one.sh", "set_cf.py", "code_table.py"):
                 shutil.copy(os.path.join(slot_src, f), scripts)
             shutil.copy(os.path.join(HERE, "roms.py"), tmp)           # set_cf.py imports it from one level up
             # fake collaborators: playback just records what the rdb said, slot_info does nothing
@@ -144,6 +144,7 @@ class CfFileTests(unittest.TestCase):
             os.makedirs(os.path.join(emu, "Save"))
             open(os.path.join(slot, ".setup-ok"), "w").write("")
             open(os.path.join(emu, "Save", "Kaillera.sra"), "w").write("old save")
+            open(os.path.join(emu, "Project64KVE_laa.exe"), "w").write("emulator")
             rdb = (b"[OTHER-ONE-C:45]\r\nCounter Factor=2\r\n\r\n[67D20729-F696774C-C:4A]\r\nGood Name=Smash\r\n"
                    b"Counter Factor=2\r\nSave Type=First\r\n\r\n[NEXT]\r\nCounter Factor=2\r\n")
             open(os.path.join(emu, "Project64.rdb"), "wb").write(rdb)
@@ -173,6 +174,7 @@ class RunOneTermTests(unittest.TestCase):
             os.makedirs(sc)
             shutil.copy(os.path.join(HERE, "slot", "run_one.sh"), sc)
             shutil.copy(os.path.join(HERE, "slot", "set_cf.py"), sc)
+            open(os.path.join(sc, "code_table.py"), "w").write("")
             shutil.copy(os.path.join(HERE, "roms.py"), tmp)
             tape = os.path.join(tmp, "t.tape")
             tapemod.write_tape(tapemod.build_tape(make_pj64k([inp(block(), block())])), tape)

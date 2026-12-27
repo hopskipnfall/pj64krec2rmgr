@@ -25,6 +25,7 @@ import roms  # noqa: E402
 import run_batch  # noqa: E402
 import run_krec  # noqa: E402
 import scenarios  # noqa: E402
+import code_table  # noqa: E402
 import set_cf  # noqa: E402
 import sessionlist  # noqa: E402
 import slot_info  # noqa: E402
@@ -364,6 +365,36 @@ class SelfModifyingCode(unittest.TestCase):
             self.assertIn(b"Method=Change Memory\r\n", section(self.run_set_cf(self.CHANGE, game), header))
 
 
+class CodeTable(unittest.TestCase):
+    """The emulator's table of compiled code blocks (slot/code_table.py)."""
+    ALLOC = b"\x6a\x04\x68\0\x30\0\0\x68%s\x53\xff\x15\xa8\0\x46\0\xa3\x78\xd1\x48\0"
+    COUNT = b"\x40\xa3\xf4\x13\x49\0\x3d%s\x75\x24"
+    EXE = b"MZ.." + ALLOC % b"\0\x35\x0c\0" + b"\x50\xc3\0\0 other data" + COUNT % b"\x50\xc3\0\0" + b"end"
+    WANTED = (b"MZ.." + ALLOC % (32_000_000).to_bytes(4, "little") + b"\x50\xc3\0\0 other data"
+              + COUNT % (2_000_000).to_bytes(4, "little") + b"end")
+
+    def run_main(self, data):
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "emu.exe")
+            put(exe, data)
+            with redirect_stdout(io.StringIO()) as out:
+                code_table.main(["code_table.py", exe])
+            self.assertEqual(os.listdir(d), ["emu.exe"])
+            return get(exe), out.getvalue()
+
+    def test_only_the_two_constants_change_and_only_once(self):
+        out, said = self.run_main(self.EXE)
+        self.assertEqual(out, self.WANTED)
+        self.assertIn("2000000", said)
+        self.assertEqual(self.run_main(out), (out, ""))
+
+    def test_another_emulator_is_left_alone(self):
+        for data in (b"", self.EXE[:40], self.EXE + self.EXE, self.EXE.replace(b"\x40\xa3", b"\x41\xa3")):
+            out, said = self.run_main(data)
+            self.assertEqual(out, data)
+            self.assertIn("unknown emulator", said)
+
+
 @unittest.skipUnless(shutil.which("rsync") and shutil.which("bash"), "needs bash and rsync")
 class SetupSlot(unittest.TestCase):
     """slot/setup_slot.sh with stand-ins for Wine."""
@@ -451,7 +482,7 @@ class SetupSlot(unittest.TestCase):
         put(os.path.join(self.template, "emu", "Project64KVE", "Project64.rdb"), RDB)
         src = os.path.join(self.d, "src")
         os.makedirs(os.path.join(src, "slot"))
-        for name in ("run_one.sh", "setup_slot.sh", "set_cf.py", "slot_info.py"):
+        for name in ("run_one.sh", "setup_slot.sh", "set_cf.py", "code_table.py", "slot_info.py"):
             shutil.copy(os.path.join(HERE, "slot", name), os.path.join(src, "slot"))
         shutil.copy(os.path.join(HERE, "roms.py"), src)
         stub = os.path.join(src, "slot", "run_playback.sh")
@@ -465,7 +496,9 @@ class SetupSlot(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             return json.loads(get(os.path.join(self.slot, "out", name, "slot_info.json")))
 
+        put(os.path.join(self.template, "emu", "Project64KVE", "Project64KVE_laa.exe"), CodeTable.EXE)
         self.assertEqual(run_one(J_KREC, "j", "2")["rom"]["profile"], "j")
+        self.assertEqual(get(os.path.join(emu, "Project64KVE_laa.exe")), CodeTable.WANTED)
         put(os.path.join(emu, "Project64.cache"), b"C:\\icons\\Project64k\\rom\\" + self.J_ROM.encode())
         info = run_one("19XXTE 1.6", "te", "1")
         self.assertEqual((info["rom"]["profile"], info["rom_database_counter_factor"]), ("te16", 1))

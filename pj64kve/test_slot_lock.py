@@ -36,6 +36,7 @@ class RunOneLockTests(unittest.TestCase):
             os.chmod(os.path.join(self.bin, name), 0o755)
         with open(os.path.join(self.bin, "set_cf.py"), "w") as f:
             f.write("import sys\nopen(sys.argv[1] + '.cf', 'w').write(sys.argv[2])\n")
+        open(os.path.join(self.bin, "code_table.py"), "w").close()
         with open(os.path.join(self.bin, "slot_info.py"), "w") as f:
             f.write("print('{}')\n")
         self.slot = os.path.join(self.d, "slot")
