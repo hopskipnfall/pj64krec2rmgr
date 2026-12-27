@@ -45,6 +45,8 @@ import roms  # noqa: E402
 
 BLOCK = 24
 SYNC_FLAG = 0x04
+RAW_FLAG = 0x01          # sent with the controller plugin's "raw data" on: the block holds the joybus
+RAW_READ = b"\x01\x04\x01"     # command and its answer from byte 4, and this command reads the controller
 LENGTH_LONG_LIMIT = 600          # replay longer than the estimate: 10 s
 LENGTH_SHORT_LIMIT = 1200        # replay shorter: 20 s. The estimate runs on while players still move
                                  # their sticks after GAME SET; matches 10-20 s short trip the desync
@@ -72,7 +74,7 @@ FOLLOW_MIN_SHARE = 0.9    # blocks that must be found
 def tape_words(tape):
     """One list of per-port controller words per tape value (zero-length values are all-zero rows),
     in the layout the mupen archive used (buttons<<16 | stickX<<8 | stickY; cheat-sync blocks
-    read as no buttons)."""
+    read as no buttons). Raw data blocks keep the word elsewhere: see RAW_FLAG."""
     n = tape.num_players
     rows = []
     zero = [0] * n
@@ -88,6 +90,8 @@ def tape_words(tape):
             b = d[p * BLOCK:(p + 1) * BLOCK]
             if len(b) < BLOCK or b[1] & SYNC_FLAG:
                 row.append(0)
+            elif b[1] & RAW_FLAG:
+                row.append(int.from_bytes(b[7:11], "big") if b[4:7] == RAW_READ else 0)
             else:
                 row.append((b[12] << 24) | (b[13] << 16) | (b[14] << 8) | b[15])
         rows.append(row)

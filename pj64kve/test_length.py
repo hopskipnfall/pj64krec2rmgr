@@ -161,6 +161,17 @@ class Lengths(unittest.TestCase):
     def test_empty_tape(self):
         self.assertEqual(verdict.follow_inputs([], Session().match(), 0, 0)[0], None)
 
+    def test_raw_data_inputs_are_read(self):
+        def block(flag, body):
+            return (bytes([0x10, flag, 0, 0]) + body).ljust(24, b"\0")
+        plain = block(0x20, bytes(8) + b"\x80\x10\x05\xfb")
+        raw = block(0x21, b"\x01\x04\x01\x80\x10\x05\xfb")
+        status = block(0x21, b"\x01\x03\x00\x05\x00\x02\x00")     # asks what is plugged in: no buttons
+        sync = block(0x25, b"\x01\x04\x01\x80\x10\x05\xfb")
+        t = Tape()
+        t.events = [verdict.tapemod.Values(plain + raw), verdict.tapemod.Values(status + sync)]
+        self.assertEqual(verdict.tape_words(t), [[0x801005FB, 0x801005FB], [0, 0]])
+
 
 if __name__ == "__main__":
     unittest.main()
