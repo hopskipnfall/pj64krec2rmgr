@@ -534,6 +534,11 @@ def _phase_finish(a):
             matches.append(_match_entry(n, fname, v))
             log("match %d: %s %s frames=%s exp=%s" % (n, v["category"], v["reasons"],
                                                       v["details"].get("frames"), v["details"].get("expected_frames")))
+        verdict.clear_quick_rematches(matches)
+        for m in matches:
+            if (m["length_recheck"] or {}).get("rematch"):
+                log("match %d: length cleared, the estimate ran on to the end of match %d -> %s" % (
+                    m["match"], m["length_recheck"]["rematch"], m["category"]))
         cats = {}
         for m in matches:
             cats[m["category"]] = cats.get(m["category"], 0) + 1

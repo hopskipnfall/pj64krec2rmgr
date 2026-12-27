@@ -5,8 +5,9 @@ classify_match(rmgr_path, tape, match_index) -> {"category": "good"|"doubtful"|"
 
 A match is doubtful, never silently passed, when any of these holds:
   length_mismatch        its length differs from the krec-derived estimate by more than
-                         LENGTH_LONG_LIMIT / LENGTH_SHORT_LIMIT frames, unless the START test (too
-                         short) or the second look at its end (too long) clears it
+                         LENGTH_LONG_LIMIT / LENGTH_SHORT_LIMIT frames, unless the START test or a
+                         later match that ends where the estimate does (too short; see
+                         clear_quick_rematches), or the second look at its end (too long) clears it
   no_results_screen      it did not reach a results screen (MatchEnd reason is not "normal")
   abnormal_playback_end  the emulator run ended abnormally (timeout, stall, error marker)
   failed_reads           the recorder reported a memory-read failure (bad RDRAM layout)
@@ -299,6 +300,42 @@ def invalid_settings(settings, slot_types, profile=None):
         if c is not None and i < len(slot_types) and slot_types[i] != 2 and (c > max_character or c in (0x1B, 0x1C)):
             return "character %s in port %d" % (c, i + 1)
     return None
+
+
+def clear_quick_rematches(entries):
+    """Clear length_mismatch where the krec's estimate ran on through a quick rematch.
+
+    The estimate ends at the first stretch without stick motion. Players who start the next match at once
+    (Smash Remix's Salty Runback) leave none, so it ends with that next match, or a later one. A match is
+    cleared only if a following match ends where the estimate does, and neither it nor any match up to there
+    shows another sign of trouble (how the playback as a whole ended does not count). At least one of the two
+    must have been checked for a desync.
+
+    entries: a session's match entries (run_krec._match_entry), in order; changed in place."""
+    def sound(m, allowed):
+        return (m["category"] != "skipped" and m.get("end_reason") == 1 and m.get("go_idx") is not None
+                and set(m["reasons"]) <= allowed and "desync_possible" not in (m.get("flags") or ()))
+
+    def end_of(m):
+        return m["go_idx"] + m["frames"] + sum(n for _, n in m.get("pauses") or ())
+
+    joined = {"abnormal_playback_end", "length_mismatch"}
+    own = {"abnormal_playback_end"}
+    for i in range(len(entries) - 1, -1, -1):       # last first: a cleared match can vouch for the one before
+        m = entries[i]
+        if "length_mismatch" not in m["reasons"] or not sound(m, joined) or m["length_diff"] >= 0:
+            continue
+        estimated = end_of(m) - m["length_diff"]
+        for later in entries[i + 1:]:
+            if not sound(later, own) or later.get("open_idx") is None or later["open_idx"] >= estimated:
+                break
+            if m.get("unverified") and later.get("unverified"):
+                continue        # nothing has checked either of them for a desync
+            if -LENGTH_SHORT_LIMIT <= end_of(later) - estimated <= LENGTH_LONG_LIMIT:
+                m["reasons"].remove("length_mismatch")
+                m["category"] = "doubtful" if m["reasons"] else "good"
+                m["length_recheck"] = {"result": "cleared", "rematch": later["match"]}
+                break
 
 
 def classify_match(rmgr_path, tape, match_index, *, run=None, rows=None, go_idx=None):
